@@ -643,6 +643,7 @@
     renderStockHeader();
     renderView(state.view);
     updateSidebar();
+    window.dispatchEvent(new CustomEvent('stockchange', { detail: res.data.stock }));
     window.__appReady = true;
   }
 

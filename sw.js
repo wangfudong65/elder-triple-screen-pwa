@@ -1,12 +1,14 @@
 'use strict';
 
-const CACHE = 'elder-ts-1.0.0';
+const CACHE = 'elder-ts-1.0.0-alerts1';
 const PRECACHE = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './api-web.js',
+  './alert-config.js',
+  './alerts.js',
   './vendor/lightweight-charts.standalone.production.js',
   './manifest.json',
   './icons/icon-192.png',
@@ -71,6 +73,50 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       });
+    })
+  );
+});
+
+// ---------- Web Push 提醒 ----------
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { title: '三重过滤网提醒', body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || '三重过滤网提醒';
+  const options = {
+    body: data.body || '',
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+    tag: data.tag || undefined,
+    renotify: true,
+    data: { url: data.url || './index.html' },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const rawUrl = (event.notification.data && event.notification.data.url) || './index.html';
+  let target;
+  try {
+    target = new URL(rawUrl, self.registration.scope).href;
+  } catch {
+    target = new URL('./index.html', self.registration.scope).href;
+  }
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if (client.url.startsWith(self.registration.scope) && 'focus' in client) {
+          if (typeof client.navigate === 'function') {
+            client.navigate(target).catch(() => {});
+          }
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) return clients.openWindow(target);
     })
   );
 });
