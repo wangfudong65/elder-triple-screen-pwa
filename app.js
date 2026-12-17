@@ -1088,11 +1088,34 @@
     window.__appReady = true;
   }
 
+  function updateSubSwitch() {
+    const current = state.settings ? state.settings.subIndicator : 'stochastic';
+    document.querySelectorAll('#subSwitch button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sub === current);
+    });
+  }
+
+  function setSubIndicator(mode) {
+    if (!SUB_INDICATORS.includes(mode)) return;
+    state.settings = { ...state.settings, subIndicator: mode };
+    saveSettings(state.settings);
+    const sel = $('setSubIndicator');
+    if (sel) sel.value = mode;
+    updateSubSwitch();
+    if (state.data) {
+      // 副图指标只在日线视图展示，切换后直接切到日线并立即重绘
+      if (state.view !== 'daily') state.view = 'daily';
+      renderView('daily');
+    }
+    setSettingsHint('副图指标已切换。', 'ok');
+  }
+
   function applySettings() {
     const next = readSettingsForm();
     state.settings = next;
     saveSettings(next);
     fillSettingsForm();
+    updateSubSwitch();
     setSettingsHint('设置已应用，正在按新参数重新计算…', 'ok');
     if (state.currentInput) loadStock(state.currentInput);
     else if (state.data) renderView(state.view);
@@ -1102,6 +1125,7 @@
     state.settings = { ...DEFAULT_SETTINGS };
     saveSettings(state.settings);
     fillSettingsForm();
+    updateSubSwitch();
     setSettingsHint('已恢复默认指标参数。', 'ok');
     if (state.currentInput) loadStock(state.currentInput);
     else if (state.data) renderView(state.view);
@@ -1163,6 +1187,19 @@
     if (applyBtn) applyBtn.addEventListener('click', applySettings);
     const resetBtn = $('resetSettingsBtn');
     if (resetBtn) resetBtn.addEventListener('click', resetSettings);
+    const subSelect = $('setSubIndicator');
+    if (subSelect) subSelect.addEventListener('change', () => setSubIndicator(subSelect.value));
+    const showEmaInput = $('setShowEma');
+    if (showEmaInput) {
+      showEmaInput.addEventListener('change', () => {
+        state.settings = { ...state.settings, showEma: showEmaInput.checked };
+        saveSettings(state.settings);
+        if (state.data) renderView(state.view);
+      });
+    }
+    document.querySelectorAll('#subSwitch button').forEach((btn) => {
+      btn.addEventListener('click', () => setSubIndicator(btn.dataset.sub));
+    });
     const settingsBody = $('settingsBody');
     if (settingsBody) {
       settingsBody.addEventListener('keydown', (e) => {
@@ -1199,6 +1236,7 @@
     const params = new URLSearchParams(location.search);
     if (params.get('view') === 'weekly') state.view = 'weekly';
     updateViewSwitch();
+    updateSubSwitch();
     const stockParam = params.get('stock');
     if (stockParam) {
       $('searchInput').value = stockParam;

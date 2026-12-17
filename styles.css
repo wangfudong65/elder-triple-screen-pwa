@@ -702,6 +702,40 @@ button { font-family: inherit; }
 .dot.bull { background: #e5484d; }
 .dot.bear { background: #4c8dff; }
 
+/* ---------- 副图指标快捷切换 ---------- */
+.sub-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.sub-switch {
+  display: flex;
+  gap: 2px;
+  background: #0b1018;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  flex-shrink: 0;
+}
+.sub-switch button {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sub-switch button:hover { color: var(--text); }
+.sub-switch button.active {
+  background: var(--panel-3);
+  color: #fff;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
 @media (max-width: 1280px) {
   .quick-links { display: none; }
   .sidebar { width: 340px; }
