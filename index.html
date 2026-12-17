@@ -87,6 +87,7 @@
             <span><i class="dot buy"></i>买点</span>
             <span><i class="dot sell"></i>卖点</span>
             <span><i class="dot vol"></i>成交量</span>
+            <span id="emaLegend" class="hidden"><i class="dot ema"></i>EMA <b id="emaLegendVal" style="color:#b6c2d1;font-family:var(--mono)">—</b></span>
             <span class="hint">滚轮缩放 · 拖动平移 · 点击右侧信号定位</span>
           </div>
         </div>
@@ -140,11 +141,11 @@
             </div>
             <div class="screen-detail" id="oscDetail">—</div>
             <div class="osc-bar">
-              <div class="osc-zone-low"></div>
-              <div class="osc-zone-high"></div>
+              <div class="osc-zone-low" id="oscZoneLow"></div>
+              <div class="osc-zone-high" id="oscZoneHigh"></div>
               <div class="osc-marker" id="oscMarker"></div>
             </div>
-            <div class="osc-scale"><span>0</span><span>30 超卖</span><span>70 超买</span><span>100</span></div>
+            <div class="osc-scale"><span>0</span><span id="oscScaleLow">30 超卖</span><span id="oscScaleHigh">70 超买</span><span>100</span></div>
           </div>
           <div class="screen-item" id="screen3">
             <div class="screen-top">
@@ -159,10 +160,82 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>埃尔德指标</h2>
+          <span class="muted">Elder 辅助</span>
+        </div>
+        <div class="elder-grid">
+          <div class="elder-item"><span>冲动系统</span><span id="elderImpulse" class="pill neutral">—</span></div>
+          <div class="elder-item"><span id="elderEmaLabel">EMA13</span><span><b id="elderEma">—</b> <span id="elderEmaDir">—</span></span></div>
+          <div class="elder-item"><span id="elderForceShortLabel">强力指数 2日</span><b id="elderForceShort">—</b></div>
+          <div class="elder-item"><span id="elderForceLongLabel">强力指数 13日</span><b id="elderForceLong">—</b></div>
+          <div class="elder-item"><span>多头力量</span><b id="elderBull">—</b></div>
+          <div class="elder-item"><span>空头力量</span><b id="elderBear">—</b></div>
+        </div>
+        <div class="elder-note" id="elderNote">—</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>历史买卖点</h2>
           <span id="statsText" class="muted"></span>
         </div>
         <div id="signalList" class="signal-list"></div>
+      </section>
+
+      <section class="card" id="settingsCard">
+        <div class="card-head">
+          <h2>指标设置</h2>
+          <button id="settingsToggle" class="link-btn" type="button">收起</button>
+        </div>
+        <div id="settingsBody" class="settings-body">
+          <div class="settings-grid">
+            <label>周线 MACD 快线<input id="setWeeklyFast" type="number" min="2" max="60" step="1" /></label>
+            <label>周线 MACD 慢线<input id="setWeeklySlow" type="number" min="5" max="120" step="1" /></label>
+            <label>周线 MACD 信号<input id="setWeeklySignal" type="number" min="2" max="30" step="1" /></label>
+            <label>Stochastic 周期<input id="setStochPeriod" type="number" min="2" max="60" step="1" /></label>
+            <label>Stochastic K 平滑<input id="setStochK" type="number" min="1" max="20" step="1" /></label>
+            <label>Stochastic D 平滑<input id="setStochD" type="number" min="1" max="20" step="1" /></label>
+            <label>超卖阈值<input id="setOversold" type="number" min="5" max="45" step="1" /></label>
+            <label>超买阈值<input id="setOverbought" type="number" min="55" max="95" step="1" /></label>
+            <label>入场有效期（日）<input id="setEntryWindow" type="number" min="1" max="30" step="1" /></label>
+            <label>ATR 周期<input id="setAtrPeriod" type="number" min="2" max="60" step="1" /></label>
+            <label>ATR 止损倍数<input id="setAtrMult" type="number" min="0.5" max="6" step="0.1" /></label>
+            <label>EMA 趋势周期<input id="setEmaPeriod" type="number" min="2" max="60" step="1" /></label>
+            <label>强力指数短周期<input id="setForceShort" type="number" min="1" max="20" step="1" /></label>
+            <label>强力指数长周期<input id="setForceLong" type="number" min="5" max="60" step="1" /></label>
+          </div>
+          <div class="settings-row">
+            <label class="check"><input id="setShowEma" type="checkbox" /> 主图显示 EMA</label>
+            <label class="inline-select">日线副图
+              <select id="setSubIndicator">
+                <option value="stochastic">Stochastic 随机指标</option>
+                <option value="force">Force Index 强力指数</option>
+                <option value="elderray">Elder-Ray 埃尔德射线</option>
+                <option value="impulse">Impulse 冲动系统</option>
+              </select>
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button id="applySettingsBtn" class="btn-primary" type="button">应用设置</button>
+            <button id="resetSettingsBtn" class="btn-ghost" type="button">恢复默认</button>
+          </div>
+          <div id="settingsHint" class="settings-hint">修改后点击“应用设置”，系统会按新参数重新计算买卖点与指标。</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>仓位与风控</h2>
+          <span class="muted">2% 规则</span>
+        </div>
+        <div class="settings-grid">
+          <label>账户资金<input id="riskCapital" type="number" min="1000" step="1000" /></label>
+          <label>单笔风险 %<input id="riskPct" type="number" min="0.1" max="10" step="0.1" /></label>
+          <label>入场价<input id="riskEntry" type="number" step="0.01" /></label>
+          <label>止损价<input id="riskStop" type="number" step="0.01" /></label>
+        </div>
+        <div class="risk-result" id="riskResult">—</div>
+        <div class="alert-hint">埃尔德 2% 规则：单笔交易最大亏损不超过账户资金的 2%；同时持仓总风险建议不超过 6%。</div>
       </section>
 
       <section class="card alert-card" id="alertPanel">
@@ -185,7 +258,7 @@
           <h2>系统规则</h2>
           <span class="muted">Elder · 1985</span>
         </div>
-        <ul class="rules">
+        <ul class="rules" id="rulesList">
           <li><b>第一屏 · 周线</b>：周线 MACD(12,26,9) 柱斜率向上＝多头潮汐，只做多；斜率向下＝空仓。</li>
           <li><b>第二屏 · 日线</b>：多头潮汐中，日线 Stochastic %K 跌破 30 后拐头向上，进入买入准备。</li>
           <li><b>第三屏 · 入场</b>：准备后 5 个交易日内，价格突破前一日高点触发买入（买入止损单）。</li>

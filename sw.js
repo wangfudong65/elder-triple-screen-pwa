@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'elder-ts-1.0.0-alerts1';
+const CACHE = 'elder-ts-1.1.0-alerts1';
 const PRECACHE = [
   './',
   './index.html',

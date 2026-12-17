@@ -81,7 +81,36 @@
         }
         return out;
       }
-      module.exports = { ema, macd, stochastic, atr, smaNullable };
+      function forceIndex(bars, period = 2) {
+        if (!bars.length) return [];
+        const raw = bars.map((b, i) => i === 0 ? 0 : (b.c - bars[i - 1].c) * (b.v || 0));
+        return ema(raw, Math.max(1, period));
+      }
+      function elderRay(bars, period = 13) {
+        const avg = ema(bars.map((b) => b.c), Math.max(1, period));
+        return {
+          ema: avg,
+          bull: bars.map((b, i) => b.h - avg[i]),
+          bear: bars.map((b, i) => b.l - avg[i])
+        };
+      }
+      function impulseSystem(bars, { emaPeriod = 13, fast = 12, slow = 26, signal = 9 } = {}) {
+        const closes = bars.map((b) => b.c);
+        const e = ema(closes, Math.max(1, emaPeriod));
+        const m = macd(closes, fast, slow, signal);
+        const out = new Array(bars.length).fill(0);
+        for (let i = 1; i < bars.length; i++) {
+          const emaUp = e[i] > e[i - 1];
+          const emaDown = e[i] < e[i - 1];
+          const histUp = m.hist[i] > m.hist[i - 1];
+          const histDown = m.hist[i] < m.hist[i - 1];
+          if (emaUp && histUp) out[i] = 1;
+          else if (emaDown && histDown) out[i] = -1;
+          else out[i] = 0;
+        }
+        return out;
+      }
+      module.exports = { ema, macd, stochastic, atr, smaNullable, forceIndex, elderRay, impulseSystem };
     }
   });
 
@@ -89,7 +118,7 @@
   var require_strategy = __commonJS({
     "src/backend/strategy.js"(exports, module) {
       "use strict";
-      var { macd, stochastic, atr } = require_indicators();
+      var { ema, macd, stochastic, atr, forceIndex, elderRay, impulseSystem } = require_indicators();
       var DEFAULT_PARAMS = Object.freeze({
         weeklyFast: 12,
         weeklySlow: 26,
@@ -101,8 +130,49 @@
         overbought: 70,
         entryWindow: 5,
         atrPeriod: 14,
-        atrMult: 2
+        atrMult: 2,
+        emaPeriod: 13,
+        forceShort: 2,
+        forceLong: 13
       });
+      var PARAM_RULES = Object.freeze({
+        weeklyFast: { min: 2, max: 60, def: 12, int: true },
+        weeklySlow: { min: 5, max: 120, def: 26, int: true },
+        weeklySignal: { min: 2, max: 30, def: 9, int: true },
+        stochPeriod: { min: 2, max: 60, def: 14, int: true },
+        stochK: { min: 1, max: 20, def: 3, int: true },
+        stochD: { min: 1, max: 20, def: 3, int: true },
+        oversold: { min: 5, max: 45, def: 30, int: true },
+        overbought: { min: 55, max: 95, def: 70, int: true },
+        entryWindow: { min: 1, max: 30, def: 5, int: true },
+        atrPeriod: { min: 2, max: 60, def: 14, int: true },
+        atrMult: { min: 0.5, max: 6, def: 2, int: false },
+        emaPeriod: { min: 2, max: 60, def: 13, int: true },
+        forceShort: { min: 1, max: 20, def: 2, int: true },
+        forceLong: { min: 5, max: 60, def: 13, int: true }
+      });
+      function normalizeParams(userParams = {}) {
+        const src = userParams && typeof userParams === "object" ? userParams : {};
+        const out = {};
+        for (const [key, rule] of Object.entries(PARAM_RULES)) {
+          let n = Number(src[key]);
+          if (!Number.isFinite(n)) n = rule.def;
+          n = rule.int ? Math.round(n) : Math.round(n * 10) / 10;
+          out[key] = Math.min(rule.max, Math.max(rule.min, n));
+        }
+        if (out.weeklyFast >= out.weeklySlow) {
+          out.weeklyFast = Math.max(2, out.weeklySlow - 1);
+          if (out.weeklyFast >= out.weeklySlow) out.weeklySlow = Math.min(120, out.weeklyFast + 1);
+        }
+        if (out.oversold >= out.overbought) {
+          out.oversold = DEFAULT_PARAMS.oversold;
+          out.overbought = DEFAULT_PARAMS.overbought;
+        }
+        if (out.forceShort >= out.forceLong) {
+          out.forceShort = Math.max(1, out.forceLong - 1);
+        }
+        return out;
+      }
       var round3 = (v) => Math.round(v * 1e3) / 1e3;
       var fmt = (v) => v == null ? "\u2014" : Number(v).toFixed(2);
       function weekKey(dateStr) {
@@ -127,7 +197,7 @@
         return ans;
       }
       function analyze2(daily, weekly, userParams = {}) {
-        const params = { ...DEFAULT_PARAMS, ...userParams };
+        const params = normalizeParams(userParams);
         if (!Array.isArray(daily) || daily.length === 0) throw new Error("\u7F3A\u5C11\u65E5\u7EBF\u6570\u636E");
         if (!Array.isArray(weekly) || weekly.length === 0) throw new Error("\u7F3A\u5C11\u5468\u7EBF\u6570\u636E");
         const minWarmup = params.weeklySlow + params.weeklySignal - 1;
@@ -176,6 +246,28 @@
         }
         const stoch = stochastic(daily, params.stochPeriod, params.stochK, params.stochD);
         const atrVals = atr(daily, params.atrPeriod);
+        const dailyCloses = daily.map((b) => b.c);
+        const weeklyCloses = weekly.map((b) => b.c);
+        const dailyEma = ema(dailyCloses, params.emaPeriod);
+        const weeklyEma = ema(weeklyCloses, params.emaPeriod);
+        const dailyForce = {
+          short: forceIndex(daily, params.forceShort),
+          long: forceIndex(daily, params.forceLong)
+        };
+        const weeklyForce = {
+          short: forceIndex(weekly, params.forceShort),
+          long: forceIndex(weekly, params.forceLong)
+        };
+        const dailyElderRay = elderRay(daily, params.emaPeriod);
+        const weeklyElderRay = elderRay(weekly, params.emaPeriod);
+        const impulseOpts = {
+          emaPeriod: params.emaPeriod,
+          fast: params.weeklyFast,
+          slow: params.weeklySlow,
+          signal: params.weeklySignal
+        };
+        const dailyImpulse = impulseSystem(daily, impulseOpts);
+        const weeklyImpulse = impulseSystem(weekly, impulseOpts);
         const signals = [];
         const trades = [];
         let setup = null;
@@ -287,7 +379,7 @@
         } else if (K != null && K <= params.oversold) {
           advice = `\u5468\u7EBF\u591A\u5934\uFF08\u7B2C\u4E00\u5C4F\u901A\u8FC7\uFF09\uFF0C\u65E5\u7EBF\u5904\u4E8E\u8D85\u5356\u533A\uFF08%K ${fmt(K)}\uFF09\uFF0C\u7B49\u5F85\u632F\u8361\u6307\u6807\u62D0\u5934\u5411\u4E0A\u5F62\u6210\u7B2C\u4E8C\u5C4F\u4FE1\u53F7\u3002`;
         } else {
-          advice = "\u5468\u7EBF\u591A\u5934\uFF08\u7B2C\u4E00\u5C4F\u901A\u8FC7\uFF09\uFF0C\u7B49\u5F85\u65E5\u7EBF\u56DE\u843D\u81F3\u8D85\u5356\u533A\uFF08%K < 30\uFF09\u5E76\u62D0\u5934\u5411\u4E0A\u3002";
+          advice = `\u5468\u7EBF\u591A\u5934\uFF08\u7B2C\u4E00\u5C4F\u901A\u8FC7\uFF09\uFF0C\u7B49\u5F85\u65E5\u7EBF\u56DE\u843D\u81F3\u8D85\u5356\u533A\uFF08%K < ${params.oversold}\uFF09\u5E76\u62D0\u5934\u5411\u4E0A\u3002`;
         }
         const closedTrades = trades.filter((t) => !t.open);
         const wins = closedTrades.filter((t) => t.pnlPct > 0).length;
@@ -306,6 +398,21 @@
           histPrev: wLastIdx > 0 ? weeklyMacd.hist[wLastIdx - 1] : null,
           tide: weeklyTide[wLastIdx]
         };
+        const emaNow = dailyEma[lastIdx];
+        const emaPrev = lastIdx > 0 ? dailyEma[lastIdx - 1] : null;
+        const forceShortNow = dailyForce.short[lastIdx];
+        const forceLongNow = dailyForce.long[lastIdx];
+        const elder = {
+          ema: emaNow,
+          emaPrev,
+          emaRising: emaPrev != null ? emaNow > emaPrev : null,
+          forceShort: forceShortNow,
+          forceShortPrev: lastIdx > 0 ? dailyForce.short[lastIdx - 1] : null,
+          forceLong: forceLongNow,
+          bull: dailyElderRay.bull[lastIdx],
+          bear: dailyElderRay.bear[lastIdx],
+          impulse: dailyImpulse[lastIdx]
+        };
         return {
           params,
           signals,
@@ -317,6 +424,15 @@
           dailyStoch: { k: stoch.k, d: stoch.d },
           dailyTides: tides,
           weeklyStatus,
+          dailyEma,
+          weeklyEma,
+          dailyForce,
+          weeklyForce,
+          dailyElderRay,
+          weeklyElderRay,
+          dailyImpulse,
+          weeklyImpulse,
+          elder,
           status: {
             date: last.t,
             tide: tideNow,
@@ -338,7 +454,7 @@
           }
         };
       }
-      module.exports = { analyze: analyze2, DEFAULT_PARAMS, weekKey };
+      module.exports = { analyze: analyze2, DEFAULT_PARAMS, PARAM_RULES, normalizeParams, weekKey };
     }
   });
 
@@ -608,9 +724,9 @@
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
     },
-    async load(input) {
+    async load(input, params) {
       try {
-        return { ok: true, data: await loadStock(input) };
+        return { ok: true, data: await loadStock(input, params || {}) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
