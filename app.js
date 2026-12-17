@@ -1065,14 +1065,14 @@
     showLoading(true);
     setSearchBusy(true);
     const res = await window.api.load(input, paramsFromSettings());
-    if (seq !== state.loadSeq) return;
+    if (seq !== state.loadSeq) return null;
     setSearchBusy(false);
     showLoading(false);
     if (!res || !res.ok) {
       state.retry = () => loadStock(input);
       showError((res && res.error) || '加载失败，请稍后重试');
       window.__appReady = true;
-      return;
+      return false;
     }
     state.data = res.data;
     if (res.data.analysis && res.data.analysis.params) {
@@ -1086,6 +1086,7 @@
     updateSidebar();
     window.dispatchEvent(new CustomEvent('stockchange', { detail: res.data.stock }));
     window.__appReady = true;
+    return true;
   }
 
   function updateSubSwitch() {
@@ -1110,25 +1111,41 @@
     setSettingsHint('副图指标已切换。', 'ok');
   }
 
-  function applySettings() {
+  async function applySettings() {
     const next = readSettingsForm();
     state.settings = next;
     saveSettings(next);
     fillSettingsForm();
     updateSubSwitch();
-    setSettingsHint('设置已应用，正在按新参数重新计算…', 'ok');
-    if (state.currentInput) loadStock(state.currentInput);
-    else if (state.data) renderView(state.view);
+    if (state.currentInput) {
+      setSettingsHint('设置已应用，正在按新参数重新计算…', 'ok');
+      const ok = await loadStock(state.currentInput);
+      if (ok === true) setSettingsHint('设置已应用，已按新参数重新计算完成。', 'ok');
+      else if (ok === false) setSettingsHint('参数已保存，但行情刷新失败，请稍后重试。', 'error');
+    } else if (state.data) {
+      renderView(state.view);
+      setSettingsHint('设置已应用。', 'ok');
+    } else {
+      setSettingsHint('设置已保存，加载股票后生效。', 'ok');
+    }
   }
 
-  function resetSettings() {
+  async function resetSettings() {
     state.settings = { ...DEFAULT_SETTINGS };
     saveSettings(state.settings);
     fillSettingsForm();
     updateSubSwitch();
-    setSettingsHint('已恢复默认指标参数。', 'ok');
-    if (state.currentInput) loadStock(state.currentInput);
-    else if (state.data) renderView(state.view);
+    if (state.currentInput) {
+      setSettingsHint('正在恢复默认参数并重新计算…', 'ok');
+      const ok = await loadStock(state.currentInput);
+      if (ok === true) setSettingsHint('已恢复默认指标参数并重新计算完成。', 'ok');
+      else if (ok === false) setSettingsHint('已恢复默认参数，但行情刷新失败，请稍后重试。', 'error');
+    } else if (state.data) {
+      renderView(state.view);
+      setSettingsHint('已恢复默认指标参数。', 'ok');
+    } else {
+      setSettingsHint('已恢复默认指标参数。', 'ok');
+    }
   }
 
   // ---------- 事件绑定 ----------
