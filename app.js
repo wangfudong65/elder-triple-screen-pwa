@@ -1115,6 +1115,7 @@
     const next = readSettingsForm();
     state.settings = next;
     saveSettings(next);
+    window.dispatchEvent(new CustomEvent('settingschange', { detail: next }));
     fillSettingsForm();
     updateSubSwitch();
     if (state.currentInput) {
@@ -1133,6 +1134,7 @@
   async function resetSettings() {
     state.settings = { ...DEFAULT_SETTINGS };
     saveSettings(state.settings);
+    window.dispatchEvent(new CustomEvent('settingschange', { detail: state.settings }));
     fillSettingsForm();
     updateSubSwitch();
     if (state.currentInput) {

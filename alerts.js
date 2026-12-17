@@ -6,7 +6,8 @@
   const workerUrl = String(cfg.workerUrl || '').replace(/\/$/, '');
   const vapidPublicKey = cfg.vapidPublicKey || '';
   const ID_KEY = 'tts-alert-id';
-  const state = { id: null, symbols: [], currentStock: null, busy: false };
+  const SETTINGS_KEY = 'tts-indicator-settings';
+  const state = { id: null, symbols: [], currentStock: null, busy: false, syncingParams: false, paramsDirty: false };
 
   const $ = (id) => document.getElementById(id);
 
@@ -24,6 +25,15 @@
       else localStorage.removeItem(ID_KEY);
     } catch {
       // 忽略隐私模式下的存储错误
+    }
+  }
+
+  function readIndicatorParams() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+      return raw && typeof raw === 'object' ? raw : null;
+    } catch {
+      return null;
     }
   }
 
@@ -179,6 +189,7 @@
           subscription: sub.toJSON(),
           symbol: sym || undefined,
           name: state.currentStock && state.currentStock.name,
+          params: readIndicatorParams() || undefined,
         },
       });
       state.id = data.id || null;
@@ -225,6 +236,36 @@
       state.busy = false;
       render();
       setStatus((e && e.message) || '关闭失败，请重试', 'error');
+    }
+  }
+
+  async function syncParams({ silent = true } = {}) {
+    if (!state.id) return false;
+    const params = readIndicatorParams();
+    if (!params) return false;
+    if (state.syncingParams) {
+      state.paramsDirty = true;
+      return false;
+    }
+    state.syncingParams = true;
+    try {
+      await api('/api/alerts/params', { method: 'POST', body: { id: state.id, params } });
+      if (!silent) {
+        setStatus(
+          `已同步最新指标参数到后台提醒，当前监控 ${state.symbols.length} 只股票。后台每分钟按新参数检查买点突破、止损和超买止盈。`,
+          'ok'
+        );
+      }
+      return true;
+    } catch (e) {
+      if (!silent) setStatus((e && e.message) || '同步指标参数失败，请重试', 'error');
+      return false;
+    } finally {
+      state.syncingParams = false;
+      if (state.paramsDirty) {
+        state.paramsDirty = false;
+        syncParams({ silent: true });
+      }
     }
   }
 
@@ -302,6 +343,8 @@
       state.symbols = Array.isArray(data.symbols) ? data.symbols : [];
       render();
       setStatus(`已开启后台提醒，当前监控 ${state.symbols.length} 只股票。后台每分钟检查买点突破、止损和超买止盈。`, 'ok');
+      // 页面重新打开后把本地最新指标参数同步给后台
+      if (readIndicatorParams()) syncParams({ silent: true });
     } catch (e) {
       const msg = (e && e.message) || '';
       if (msg.includes('不存在')) {
@@ -330,6 +373,9 @@
     window.addEventListener('stockchange', (e) => {
       state.currentStock = e.detail || null;
       render();
+    });
+    window.addEventListener('settingschange', () => {
+      if (state.id) syncParams({ silent: false });
     });
     restore();
   }
