@@ -1,20 +1,22 @@
 'use strict';
 
 const CACHE = 'elder-ts-1.1.1-alerts1';
+const ASSET_VERSION = '1.1.1';
+const asset = (p) => `${p}?v=${ASSET_VERSION}`;
 const PRECACHE = [
   './',
-  './index.html',
-  './styles.css',
-  './app.js',
-  './api-web.js',
-  './alert-config.js',
-  './alerts.js',
-  './vendor/lightweight-charts.standalone.production.js',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png',
+  asset('./index.html'),
+  asset('./styles.css'),
+  asset('./app.js'),
+  asset('./api-web.js'),
+  asset('./alert-config.js'),
+  asset('./alerts.js'),
+  asset('./vendor/lightweight-charts.standalone.production.js'),
+  asset('./manifest.json'),
+  asset('./icons/icon-192.png'),
+  asset('./icons/icon-512.png'),
+  asset('./icons/icon-maskable-512.png'),
+  asset('./icons/apple-touch-icon.png'),
 ];
 
 self.addEventListener('install', (event) => {
@@ -54,10 +56,10 @@ self.addEventListener('fetch', (event) => {
       fetch(req, { cache: 'no-cache' })
         .then((res) => {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('./index.html', copy));
+          caches.open(CACHE).then((c) => c.put(asset('./index.html'), copy));
           return res;
         })
-        .catch(() => caches.match('./index.html'))
+        .catch(() => caches.match(asset('./index.html')))
     );
     return;
   }
