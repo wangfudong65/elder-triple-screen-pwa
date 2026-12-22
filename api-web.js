@@ -464,7 +464,7 @@
       "use strict";
       var DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get";
       var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-      var CB_META_COLUMNS = "SECURITY_CODE,SECURITY_NAME_ABBR,RATING,EXPIRE_DATE,LISTING_DATE,DELIST_DATE,ACTUAL_ISSUE_SCALE,CONVERT_STOCK_CODE,SECURITY_SHORT_NAME,INITIAL_TRANSFER_PRICE";
+      var CB_META_COLUMNS = "SECURITY_CODE,SECURITY_NAME_ABBR,RATING,EXPIRE_DATE,LISTING_DATE,DELIST_DATE,ACTUAL_ISSUE_SCALE,CONVERT_STOCK_CODE,SECURITY_SHORT_NAME,INITIAL_TRANSFER_PRICE,INTEREST_RATE_EXPLAIN,REDEEM_CLAUSE,COUPON_IR,PAR_VALUE,PAY_INTEREST_DAY";
       var CB_QUOTE_COLUMNS = "f2~01~CONVERT_STOCK_CODE~CONVERT_STOCK_PRICE,f235~10~SECURITY_CODE~TRANSFER_PRICE,f236~10~SECURITY_CODE~TRANSFER_VALUE,f2~10~SECURITY_CODE~CURRENT_BOND_PRICE,f237~10~SECURITY_CODE~TRANSFER_PREMIUM_RATIO,f239~10~SECURITY_CODE~RESALE_TRIG_PRICE,f240~10~SECURITY_CODE~REDEEM_TRIG_PRICE,f23~01~CONVERT_STOCK_CODE~PBV_RATIO";
       var isNode = () => typeof process !== "undefined" && !!(process.versions && process.versions.node);
       async function fetchJson(url, { timeout = 15e3 } = {}) {
@@ -508,6 +508,95 @@
         const m = /^(AAA|AA\+|AA-|AA|A\+|A-|A|BBB\+|BBB-|BBB|BB\+|BB-|BB|B\+|B-|B|CCC|CC|C)/.exec(s);
         return m ? m[1] : s;
       }
+      var CN_DIGITS = { \u4E00: 1, \u4E8C: 2, \u4E09: 3, \u56DB: 4, \u4E94: 5, \u516D: 6, \u4E03: 7, \u516B: 8, \u4E5D: 9, \u5341: 10 };
+      function parseChineseNumber(s) {
+        const t = String(s || "").trim();
+        if (/^\d+$/.test(t)) return Number(t);
+        if (t === "\u5341") return 10;
+        if (t.includes("\u5341")) {
+          const [a, b] = t.split("\u5341");
+          const tens = a ? CN_DIGITS[a] || 0 : 1;
+          const ones = b ? CN_DIGITS[b] || 0 : 0;
+          return tens * 10 + ones;
+        }
+        return CN_DIGITS[t] || null;
+      }
+      function parseCouponRates(text) {
+        const s = String(text || "");
+        if (!s) return null;
+        const out = [];
+        const re = /第\s*([一二三四五六七八九十\d]+)\s*年\s*([0-9]+(?:\.[0-9]+)?)\s*%/g;
+        let m;
+        while (m = re.exec(s)) {
+          const year = parseChineseNumber(m[1]);
+          if (!year || year < 1 || year > 30) continue;
+          out[year - 1] = Number(m[2]) / 100;
+        }
+        if (!out.length) return null;
+        for (let i = 0; i < out.length; i++) {
+          if (out[i] == null) return null;
+        }
+        return out;
+      }
+      function parseRedeemPercent(text) {
+        const s = String(text || "");
+        if (!s) return null;
+        let m = /到期赎回[^。；;]{0,180}?面值(?:的)?\s*([0-9]+(?:\.[0-9]+)?)\s*%/.exec(s);
+        if (m) return Number(m[1]);
+        m = /面值(?:的)?\s*([0-9]+(?:\.[0-9]+)?)\s*%[^。；;]{0,60}?赎回/.exec(s);
+        if (m) return Number(m[1]);
+        return null;
+      }
+      function calcYtm({ price, expireDate, couponRates, redeemPercent, fallbackCoupon, nowMs = Date.now() } = {}) {
+        const p = num(price);
+        if (p == null || p <= 0) return null;
+        const expireMs = parseDateMs(expireDate);
+        if (expireMs == null || expireMs <= nowMs) return null;
+        const expire = new Date(expireMs);
+        const expireYear = expire.getUTCFullYear();
+        const expireMonth = expire.getUTCMonth();
+        const expireDay = expire.getUTCDate();
+        let rates = Array.isArray(couponRates) && couponRates.length ? couponRates.slice() : null;
+        if (!rates && num(fallbackCoupon) != null) {
+          const years = Math.max(1, Math.ceil((expireMs - nowMs) / (365.25 * 86400 * 1e3)));
+          rates = new Array(years).fill(num(fallbackCoupon) / 100);
+        }
+        if (!rates || !rates.length) return null;
+        const n = rates.length;
+        const dates = [];
+        for (let k = 1; k <= n; k++) {
+          dates.push(Date.UTC(expireYear - (n - k), expireMonth, expireDay));
+        }
+        if (dates[dates.length - 1] <= nowMs) return null;
+        const redeem = redeemPercent != null && redeemPercent > 0 ? redeemPercent : 100 + rates[n - 1] * 100;
+        let nextIdx = dates.findIndex((d) => d > nowMs);
+        if (nextIdx < 0) return null;
+        const prevDate = nextIdx > 0 ? dates[nextIdx - 1] : dates[0] - 365 * 86400 * 1e3;
+        const nextDate = dates[nextIdx];
+        const elapsed = Math.max(0, Math.min(1, (nowMs - prevDate) / (nextDate - prevDate)));
+        const accrued = 100 * rates[nextIdx] * elapsed;
+        const dirtyPrice = p + accrued;
+        const flows = [];
+        for (let i = nextIdx; i < n; i++) {
+          const t = (dates[i] - nowMs) / (365 * 86400 * 1e3);
+          const cf = i === n - 1 ? redeem : 100 * rates[i];
+          flows.push([t, cf]);
+        }
+        const npv = (y) => {
+          let sum = 0;
+          for (const [t, cf] of flows) sum += cf / Math.pow(1 + y, t);
+          return sum - dirtyPrice;
+        };
+        let lo = -0.9999;
+        let hi = 10;
+        if (npv(lo) < 0 || npv(hi) > 0) return null;
+        for (let i = 0; i < 100; i++) {
+          const mid = (lo + hi) / 2;
+          if (npv(mid) > 0) lo = mid;
+          else hi = mid;
+        }
+        return round((lo + hi) / 2 * 100, 2);
+      }
       async function fetchCbRows() {
         const build = (page) => `${DC_URL}?reportName=RPT_BOND_CB_LIST&columns=${CB_META_COLUMNS}&quoteColumns=${encodeURIComponent(
           CB_QUOTE_COLUMNS
@@ -540,6 +629,16 @@
           const expireMs = parseDateMs(r.EXPIRE_DATE);
           const remainingYears = expireMs ? (expireMs - nowMs) / (365.25 * 86400 * 1e3) : null;
           if (remainingYears != null && remainingYears <= 0) continue;
+          const couponRates = parseCouponRates(r.INTEREST_RATE_EXPLAIN);
+          const redeemPercent = parseRedeemPercent(r.REDEEM_CLAUSE);
+          const ytm = calcYtm({
+            price,
+            expireDate: r.EXPIRE_DATE,
+            couponRates,
+            redeemPercent,
+            fallbackCoupon: num(r.COUPON_IR),
+            nowMs
+          });
           seen.add(code);
           items.push({
             code,
@@ -557,7 +656,9 @@
             issueScale: round(num(r.ACTUAL_ISSUE_SCALE), 2),
             expireDate: r.EXPIRE_DATE ? String(r.EXPIRE_DATE).slice(0, 10) : null,
             listingDate: r.LISTING_DATE ? String(r.LISTING_DATE).slice(0, 10) : null,
-            remainingYears: remainingYears != null ? round(remainingYears, 2) : null
+            remainingYears: remainingYears != null ? round(remainingYears, 2) : null,
+            redeemPercent: redeemPercent != null ? round(redeemPercent, 2) : null,
+            ytm
           });
         }
         items.sort((a, b) => a.doubleLow - b.doubleLow || a.price - b.price);
@@ -568,6 +669,51 @@
         const items = mergeCbList(rows, nowMs);
         if (!items.length) throw new Error("\u672A\u83B7\u53D6\u5230\u53EF\u8F6C\u503A\u884C\u60C5\u6570\u636E");
         return { updatedAt: new Date(nowMs).toISOString(), total: items.length, items };
+      }
+      function toStockSymbol(stockCode) {
+        const code = String(stockCode || "").trim();
+        if (!/^\d{6}$/.test(code)) return null;
+        if (/^6/.test(code)) return `sh${code}`;
+        if (/^(0|3)/.test(code)) return `sz${code}`;
+        if (/^(4|8|9)/.test(code)) return `bj${code}`;
+        return null;
+      }
+      function calcVolatility(closes) {
+        const vals = (closes || []).map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0);
+        if (vals.length < 21) return null;
+        const rets = [];
+        for (let i = 1; i < vals.length; i++) rets.push(Math.log(vals[i] / vals[i - 1]));
+        const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+        const variance = rets.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, rets.length - 1);
+        return round(Math.sqrt(variance * 252) * 100, 2);
+      }
+      var volCache = /* @__PURE__ */ new Map();
+      var VOL_TTL = 30 * 60 * 1e3;
+      async function loadCbVolatility2(stockCode, { nowMs = Date.now(), days = 60 } = {}) {
+        const code = String(stockCode || "").trim();
+        const symbol = toStockSymbol(code);
+        if (!symbol) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
+        const cached = volCache.get(code);
+        if (cached && nowMs - cached.ts < VOL_TTL) return cached.data;
+        const count = Math.max(80, days + 20);
+        const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,${count},qfq`;
+        const j = await fetchJson(url, { timeout: 12e3 });
+        const node = j?.data?.[symbol] || j?.data?.data?.[symbol] || {};
+        const rows = node["qfqday"] || node.day || [];
+        const closes = rows.map((row) => Number(row[2])).filter((v) => Number.isFinite(v) && v > 0);
+        const windowCloses = closes.slice(-(days + 1));
+        const volatility = calcVolatility(windowCloses);
+        if (volatility == null) throw new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u6CE2\u52A8\u7387");
+        const lastRow = rows[rows.length - 1];
+        const data = {
+          stockCode: code,
+          symbol,
+          volatility,
+          days: Math.min(days, windowCloses.length - 1),
+          asOf: lastRow ? String(lastRow[0]) : null
+        };
+        volCache.set(code, { ts: nowMs, data });
+        return data;
       }
       async function fetchLatestReport(reportName, secucode) {
         const filter = encodeURIComponent(`(SECUCODE="${secucode}")`);
@@ -978,6 +1124,12 @@
         fetchCbRows,
         mergeCbList,
         loadCbList: loadCbList2,
+        toStockSymbol,
+        calcVolatility,
+        loadCbVolatility: loadCbVolatility2,
+        parseCouponRates,
+        parseRedeemPercent,
+        calcYtm,
         buildFinancials,
         evaluateCredit,
         loadCbRating: loadCbRating2,
@@ -990,7 +1142,7 @@
 
   // src/web/api-web.js
   var { analyze } = require_strategy();
-  var { loadCbList, loadCbRating } = require_convertible();
+  var { loadCbList, loadCbRating, loadCbVolatility } = require_convertible();
   var KLINE_HOST = "https://web.ifzq.gtimg.cn";
   var QUOTE_HOST = "https://qt.gtimg.cn";
   function decodeEscaped(str) {
@@ -1272,6 +1424,13 @@
     async cbRating(stockCode, bondRating, remainingYears) {
       try {
         return { ok: true, data: await loadCbRating(stockCode, bondRating, { remainingYears }) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async cbVolatility(stockCode) {
+      try {
+        return { ok: true, data: await loadCbVolatility(stockCode) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }

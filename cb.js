@@ -4,6 +4,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const CACHE_KEY = 'tts-cb-rating-cache-v1';
+  const VOL_CACHE_KEY = 'tts-cb-vol-cache-v1';
   const CACHE_TTL = 12 * 3600 * 1000;
   const RATING_RANK = { AAA: 6, 'AA+': 5, AA: 4, 'AA-': 3, 'A+': 2, A: 1 };
 
@@ -16,6 +17,10 @@
     queue: [],
     active: 0,
     maxConcurrent: 2,
+    vols: new Map(),
+    volQueue: [],
+    volActive: 0,
+    volMaxConcurrent: 3,
     inited: false,
   };
 
@@ -42,9 +47,22 @@
   function loadCache() {
     try {
       const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-      if (!raw || !raw.map || Date.now() - Number(raw.ts || 0) > CACHE_TTL) return;
-      for (const [code, data] of Object.entries(raw.map)) {
-        if (data && data.grade) state.ratings.set(code, { status: 'done', data });
+      if (raw && raw.map && Date.now() - Number(raw.ts || 0) <= CACHE_TTL) {
+        for (const [code, data] of Object.entries(raw.map)) {
+          if (data && data.grade) state.ratings.set(code, { status: 'done', data });
+        }
+      }
+    } catch {
+      /* 忽略缓存读取失败 */
+    }
+    try {
+      const rawVol = JSON.parse(localStorage.getItem(VOL_CACHE_KEY) || 'null');
+      if (rawVol && rawVol.map && Date.now() - Number(rawVol.ts || 0) <= CACHE_TTL) {
+        for (const [code, data] of Object.entries(rawVol.map)) {
+          if (data && Number.isFinite(Number(data.volatility))) {
+            state.vols.set(code, { status: 'done', data });
+          }
+        }
       }
     } catch {
       /* 忽略缓存读取失败 */
@@ -58,6 +76,15 @@
         if (entry.status === 'done' && entry.data) map[code] = entry.data;
       }
       localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), map }));
+    } catch {
+      /* 忽略缓存写入失败 */
+    }
+    try {
+      const volMap = {};
+      for (const [code, entry] of state.vols) {
+        if (entry.status === 'done' && entry.data) volMap[code] = entry.data;
+      }
+      localStorage.setItem(VOL_CACHE_KEY, JSON.stringify({ ts: Date.now(), map: volMap }));
     } catch {
       /* 忽略缓存写入失败 */
     }
@@ -112,6 +139,22 @@
     )}</span>`;
   }
 
+  function volCellHtml(item) {
+    const entry = state.vols.get(item.code);
+    if (!entry) return '<span class="cb-muted">—</span>';
+    if (entry.status === 'loading') return '<span class="cb-evaluating">…</span>';
+    if (entry.status === 'error') {
+      return `<span class="cb-muted" title="${escapeHtml(entry.error || '')}">—</span>`;
+    }
+    return `<span class="cb-vol">${fmtNum(entry.data.volatility, 1)}%</span>`;
+  }
+
+  function ytmCellHtml(item) {
+    if (item.ytm == null) return '<span class="cb-muted">—</span>';
+    const cls = item.ytm < 0 ? 'cb-ytm-neg' : 'cb-ytm-pos';
+    return `<span class="${cls}">${fmtPct(item.ytm)}</span>`;
+  }
+
   function rowHtml(item, index) {
     const chg = item.changePct == null ? '' : item.changePct > 0 ? 'up' : item.changePct < 0 ? 'down' : '';
     const chgText = item.changePct == null ? '' : `${item.changePct > 0 ? '+' : ''}${item.changePct.toFixed(2)}%`;
@@ -132,10 +175,12 @@
       </td>
       <td class="num">${fmtPct(item.premiumPct)}</td>
       <td class="num"><b class="cb-dl">${fmtNum(item.doubleLow)}</b></td>
+      <td class="num cb-ytm-cell">${ytmCellHtml(item)}</td>
       <td class="cb-stock-cell">
         <div>${escapeHtml(item.stockName || '—')}</div>
         <div class="cb-code">${escapeHtml(item.stockCode || '')}</div>
       </td>
+      <td class="num cb-vol-cell" data-vol="${escapeHtml(item.code)}">${volCellHtml(item)}</td>
       <td>${ratingTag}</td>
       <td class="cb-credit-cell" data-credit="${escapeHtml(item.code)}">${ratingCellHtml(item)}</td>
       <td class="cb-actions">
@@ -158,6 +203,7 @@
     const empty = $('cbEmpty');
     if (empty) empty.classList.toggle('hidden', shown.length > 0);
     autoEvaluate(shown.slice(0, 8));
+    autoEvaluateVol(shown.slice(0, 12));
     if (state.selected) {
       const still = shown.find((x) => x.code === state.selected.code);
       if (!still) {
@@ -240,6 +286,71 @@
     }
   }
 
+  function autoEvaluateVol(items) {
+    for (const item of items) {
+      if (!item.stockCode) continue;
+      const entry = state.vols.get(item.code);
+      if (entry && (entry.status === 'done' || entry.status === 'loading')) continue;
+      enqueueVol(item);
+    }
+  }
+
+  function ensureVol(item) {
+    if (!item || !item.stockCode) return;
+    const entry = state.vols.get(item.code);
+    if (entry && (entry.status === 'done' || entry.status === 'loading')) return;
+    enqueueVol(item);
+  }
+
+  function enqueueVol(item) {
+    if (!item || !item.stockCode) return;
+    const entry = state.vols.get(item.code);
+    if (entry && (entry.status === 'done' || entry.status === 'loading')) return;
+    state.vols.set(item.code, { status: 'loading' });
+    state.volQueue.push(item);
+    updateVolRow(item.code);
+    pumpVol();
+  }
+
+  function pumpVol() {
+    while (state.volActive < state.volMaxConcurrent && state.volQueue.length) {
+      const item = state.volQueue.shift();
+      state.volActive++;
+      (async () => {
+        try {
+          const res = await window.api.cbVolatility(item.stockCode);
+          if (res && res.ok && res.data) {
+            state.vols.set(item.code, { status: 'done', data: res.data });
+            saveCache();
+          } else {
+            state.vols.set(item.code, {
+              status: 'error',
+              error: (res && res.error) || '正股波动率获取失败',
+            });
+          }
+        } catch (e) {
+          state.vols.set(item.code, {
+            status: 'error',
+            error: (e && e.message) || '正股波动率获取失败',
+          });
+        } finally {
+          state.volActive--;
+          updateVolRow(item.code);
+          if (state.selected && state.selected.code === item.code) showDetail(item);
+          pumpVol();
+        }
+      })();
+    }
+  }
+
+  function updateVolRow(code) {
+    const row = document.querySelector(`#cbBody tr[data-code="${code}"]`);
+    if (!row) return;
+    const cell = row.querySelector('.cb-vol-cell');
+    const item = state.items.find((x) => x.code === code);
+    if (cell && item) cell.innerHTML = volCellHtml(item);
+  }
+
   function componentHtml(c) {
     const pct = Math.max(0, Math.min(100, (c.score / c.max) * 100));
     return `<div class="cb-comp">
@@ -255,7 +366,9 @@
     const box = $('cbDetail');
     if (!box || !item) return;
     box.classList.remove('hidden');
+    ensureVol(item);
     const entry = state.ratings.get(item.code);
+    const volEntry = state.vols.get(item.code);
     const head = `<div class="cb-detail-head">
       <div>
         <b>${escapeHtml(item.name)}</b>
@@ -286,7 +399,16 @@
 
     const d = entry.data;
     const f = d.financials || {};
+    const volText =
+      volEntry && volEntry.status === 'done'
+        ? `${fmtNum(volEntry.data.volatility, 1)}%（${volEntry.data.days || 60}日）`
+        : volEntry && volEntry.status === 'loading'
+        ? '加载中…'
+        : '—';
     const metrics = [
+      ['到期收益率（YTM）', item.ytm == null ? '—' : fmtPct(item.ytm)],
+      ['正股年化波动率', volText],
+      ['到期赎回价', item.redeemPercent != null ? `面值 ${fmtNum(item.redeemPercent, 0)}%` : '—'],
       ['资产负债率', fmtPct(f.debtRatio)],
       ['流动比率', fmtNum(f.currentRatio)],
       ['速动比率', fmtNum(f.quickRatio)],
@@ -332,7 +454,7 @@
             </div>
           </div>
         </div>
-        <div class="cb-detail-note">评级由公开财报指标模型计算，仅用于辅助判断公司偿债能力，不等同于评级机构结论，也不构成投资建议。</div>
+        <div class="cb-detail-note">到期收益率按到期赎回价（含最后一期利息）估算，未考虑提前强赎/回售；正股波动率为近 60 个交易日年化历史波动率。评级由公开财报指标模型计算，仅用于辅助判断公司偿债能力，不等同于评级机构结论，也不构成投资建议。</div>
       </div>`;
 
     const openBtn = box.querySelector('[data-act="open-stock"]');
@@ -448,6 +570,7 @@
         state.selected = item;
         document.querySelectorAll('#cbBody tr.active').forEach((tr) => tr.classList.remove('active'));
         row.classList.add('active');
+        ensureVol(item);
         showDetail(item);
       });
     }
