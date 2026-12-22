@@ -2,18 +2,18 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://datacenter-web.eastmoney.com https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0e131c" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.1.3" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.1.3" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.1.3" />
+  <link rel="manifest" href="manifest.json?v=1.2.0" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.2.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.2.0" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.1.3" />
+  <link rel="stylesheet" href="styles.css?v=1.2.0" />
 </head>
 <body>
   <header class="topbar">
@@ -48,6 +48,8 @@
       </div>
       <div id="suggestions" class="suggestions hidden"></div>
     </div>
+
+    <button id="cbOpenBtn" class="cb-entry" type="button">双低可转债</button>
 
     <div class="quick-links">
       <span class="quick-label">热门</span>
@@ -277,10 +279,63 @@
     </aside>
   </main>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.1.3"></script>
-  <script src="api-web.js?v=1.1.3"></script>
-  <script src="alert-config.js?v=1.1.3"></script>
-  <script src="app.js?v=1.1.3"></script>
-  <script src="alerts.js?v=1.1.3"></script>
+  <div id="cbModal" class="cb-modal hidden" role="dialog" aria-modal="true" aria-labelledby="cbTitle">
+    <div class="cb-backdrop" data-cb-close></div>
+    <div class="cb-dialog">
+      <div class="cb-head">
+        <div>
+          <h2 id="cbTitle">双低可转债推荐</h2>
+          <div class="cb-sub">双低值 = 转债价格 + 转股溢价率(%)，越低越优；财务评级基于公司最新财报计算违约风险。</div>
+        </div>
+        <div class="cb-head-actions">
+          <button id="cbRefreshBtn" class="btn-ghost" type="button">刷新行情</button>
+          <button id="cbCloseBtn" class="btn-ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="cb-filters">
+        <label>最大双低值<input id="cbMaxDl" type="number" min="100" max="300" step="1" value="160" /></label>
+        <label>最大价格<input id="cbMaxPrice" type="number" min="80" max="300" step="1" value="140" /></label>
+        <label>债券评级
+          <select id="cbRatingFilter">
+            <option value="all">全部</option>
+            <option value="AA+">AA+ 及以上</option>
+            <option value="AA">AA 及以上</option>
+            <option value="AA-">AA- 及以上</option>
+          </select>
+        </label>
+        <label class="cb-check"><input id="cbExcludeNear" type="checkbox" checked /> 排除剩余不足 0.5 年</label>
+        <span id="cbCount" class="cb-count">—</span>
+      </div>
+      <div id="cbHint" class="cb-hint">点击“双低可转债”加载最新行情与评级。</div>
+      <div class="cb-table-wrap">
+        <table class="cb-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>转债</th>
+              <th class="num">现价</th>
+              <th class="num">溢价率</th>
+              <th class="num">双低值</th>
+              <th>正股</th>
+              <th>债券评级</th>
+              <th>财务评级（违约风险）</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="cbBody"></tbody>
+        </table>
+        <div id="cbEmpty" class="cb-empty hidden">当前筛选条件下没有可转债，请放宽双低值或价格上限。</div>
+      </div>
+      <div id="cbDetail" class="cb-detail hidden"></div>
+      <div class="cb-foot">数据来源：东方财富公开接口（可转债行情、公司财报）。双低策略与财务评级仅供研究参考，不构成投资建议。</div>
+    </div>
+  </div>
+
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.2.0"></script>
+  <script src="api-web.js?v=1.2.0"></script>
+  <script src="alert-config.js?v=1.2.0"></script>
+  <script src="app.js?v=1.2.0"></script>
+  <script src="alerts.js?v=1.2.0"></script>
+  <script src="cb.js?v=1.2.0"></script>
 </body>
 </html>

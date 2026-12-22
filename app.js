@@ -1241,6 +1241,18 @@
       const el = $(id);
       if (el) el.addEventListener('input', calcRisk);
     }
+    window.addEventListener('cb-open-stock', (e) => {
+      const detail = e.detail || {};
+      const code = String(detail.code || '').trim();
+      if (!/^\d{6}$/.test(code)) return;
+      const isSh = /^6/.test(code);
+      loadStock({
+        code,
+        name: detail.name || code,
+        symbol: (isSh ? 'sh' : 'sz') + code,
+        market: isSh ? '沪A' : '深A',
+      });
+    });
   }
 
   // ---------- 启动 ----------

@@ -458,8 +458,539 @@
     }
   });
 
+  // src/backend/convertible.js
+  var require_convertible = __commonJS({
+    "src/backend/convertible.js"(exports, module) {
+      "use strict";
+      var DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get";
+      var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+      var CB_META_COLUMNS = "SECURITY_CODE,SECURITY_NAME_ABBR,RATING,EXPIRE_DATE,LISTING_DATE,DELIST_DATE,ACTUAL_ISSUE_SCALE,CONVERT_STOCK_CODE,SECURITY_SHORT_NAME,INITIAL_TRANSFER_PRICE";
+      var CB_QUOTE_COLUMNS = "f2~01~CONVERT_STOCK_CODE~CONVERT_STOCK_PRICE,f235~10~SECURITY_CODE~TRANSFER_PRICE,f236~10~SECURITY_CODE~TRANSFER_VALUE,f2~10~SECURITY_CODE~CURRENT_BOND_PRICE,f237~10~SECURITY_CODE~TRANSFER_PREMIUM_RATIO,f239~10~SECURITY_CODE~RESALE_TRIG_PRICE,f240~10~SECURITY_CODE~REDEEM_TRIG_PRICE,f23~01~CONVERT_STOCK_CODE~PBV_RATIO";
+      var isNode = () => typeof process !== "undefined" && !!(process.versions && process.versions.node);
+      async function fetchJson(url, { timeout = 15e3 } = {}) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const headers = isNode() ? { "User-Agent": UA } : {};
+          const res = await fetch(url, { headers, signal: controller.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      var num = (x) => {
+        if (x == null || x === "") return null;
+        const n = Number(x);
+        return Number.isFinite(n) ? n : null;
+      };
+      var round = (v, digits = 2) => {
+        if (!Number.isFinite(Number(v))) return null;
+        const p = 10 ** digits;
+        return Math.round(Number(v) * p) / p;
+      };
+      function toSecucode(stockCode) {
+        const code = String(stockCode || "").trim();
+        if (/^6/.test(code)) return `${code}.SH`;
+        if (/^(0|3)/.test(code)) return `${code}.SZ`;
+        if (/^(4|8|9)/.test(code)) return `${code}.BJ`;
+        return `${code}.SH`;
+      }
+      function parseDateMs(value) {
+        if (!value) return null;
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+        if (!m) return null;
+        return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      }
+      function normalizeBondRating(value) {
+        const s = String(value || "").trim().toUpperCase();
+        if (!s) return null;
+        const m = /^(AAA|AA\+|AA-|AA|A\+|A-|A|BBB\+|BBB-|BBB|BB\+|BB-|BB|B\+|B-|B|CCC|CC|C)/.exec(s);
+        return m ? m[1] : s;
+      }
+      async function fetchCbRows() {
+        const build = (page) => `${DC_URL}?reportName=RPT_BOND_CB_LIST&columns=${CB_META_COLUMNS}&quoteColumns=${encodeURIComponent(
+          CB_QUOTE_COLUMNS
+        )}&quoteType=0&source=WEB&client=WEB&pageNumber=${page}&pageSize=500&sortColumns=PUBLIC_START_DATE&sortTypes=-1`;
+        const first = await fetchJson(build(1));
+        const pages = Math.max(1, Number(first?.result?.pages) || 1);
+        const rows = Array.isArray(first?.result?.data) ? first.result.data.slice() : [];
+        if (pages > 1) {
+          const rest = await Promise.all(
+            Array.from({ length: pages - 1 }, (_, i) => fetchJson(build(i + 2)).catch(() => null))
+          );
+          for (const j of rest) {
+            if (Array.isArray(j?.result?.data)) rows.push(...j.result.data);
+          }
+        }
+        return rows;
+      }
+      function mergeCbList(rows, nowMs = Date.now()) {
+        const seen = /* @__PURE__ */ new Set();
+        const items = [];
+        for (const r of rows || []) {
+          const code = String(r?.SECURITY_CODE || "");
+          if (!code || seen.has(code)) continue;
+          const price = num(r.CURRENT_BOND_PRICE);
+          const premiumPct = num(r.TRANSFER_PREMIUM_RATIO);
+          if (price == null || price <= 0 || premiumPct == null) continue;
+          if (r.DELIST_DATE) continue;
+          const listingMs = parseDateMs(r.LISTING_DATE);
+          if (listingMs != null && listingMs > nowMs) continue;
+          const expireMs = parseDateMs(r.EXPIRE_DATE);
+          const remainingYears = expireMs ? (expireMs - nowMs) / (365.25 * 86400 * 1e3) : null;
+          if (remainingYears != null && remainingYears <= 0) continue;
+          seen.add(code);
+          items.push({
+            code,
+            name: String(r.SECURITY_NAME_ABBR || code),
+            price: round(price, 3),
+            premiumPct: round(premiumPct, 2),
+            conversionValue: round(num(r.TRANSFER_VALUE), 2),
+            transferPrice: round(num(r.TRANSFER_PRICE), 3),
+            doubleLow: round(price + premiumPct, 2),
+            stockCode: String(r.CONVERT_STOCK_CODE || ""),
+            stockName: String(r.SECURITY_SHORT_NAME || ""),
+            stockPrice: round(num(r.CONVERT_STOCK_PRICE), 3),
+            pbRatio: round(num(r.PBV_RATIO), 2),
+            rating: normalizeBondRating(r.RATING),
+            issueScale: round(num(r.ACTUAL_ISSUE_SCALE), 2),
+            expireDate: r.EXPIRE_DATE ? String(r.EXPIRE_DATE).slice(0, 10) : null,
+            listingDate: r.LISTING_DATE ? String(r.LISTING_DATE).slice(0, 10) : null,
+            remainingYears: remainingYears != null ? round(remainingYears, 2) : null
+          });
+        }
+        items.sort((a, b) => a.doubleLow - b.doubleLow || a.price - b.price);
+        return items;
+      }
+      async function loadCbList2({ nowMs = Date.now() } = {}) {
+        const rows = await fetchCbRows();
+        const items = mergeCbList(rows, nowMs);
+        if (!items.length) throw new Error("\u672A\u83B7\u53D6\u5230\u53EF\u8F6C\u503A\u884C\u60C5\u6570\u636E");
+        return { updatedAt: new Date(nowMs).toISOString(), total: items.length, items };
+      }
+      async function fetchLatestReport(reportName, secucode) {
+        const filter = encodeURIComponent(`(SECUCODE="${secucode}")`);
+        const url = `${DC_URL}?reportName=${reportName}&columns=ALL&filter=${filter}&pageNumber=1&pageSize=1&sortColumns=REPORT_DATE&sortTypes=-1`;
+        const j = await fetchJson(url, { timeout: 15e3 });
+        const rows = j?.result?.data;
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      }
+      function buildFinancials({ main, balance, income, cashflow }) {
+        const shortLoan = num(balance?.SHORT_LOAN) || 0;
+        const nonCurrent1Y = num(balance?.NONCURRENT_LIAB_1YEAR) || 0;
+        const shortBond = num(balance?.SHORT_BOND_PAYABLE) || 0;
+        const bondPayable = num(balance?.BOND_PAYABLE) || 0;
+        const longLoan = num(balance?.LONG_LOAN) || 0;
+        const leaseLiab = num(balance?.LEASE_LIAB) || 0;
+        const shortDebt = shortLoan + nonCurrent1Y + shortBond;
+        const interestDebt = shortDebt + bondPayable + longLoan + leaseLiab;
+        const totalAssets = num(balance?.TOTAL_ASSETS);
+        const totalLiabilities = num(balance?.TOTAL_LIABILITIES);
+        const totalEquity = num(balance?.TOTAL_EQUITY);
+        const monetaryFunds = num(balance?.MONETARYFUNDS);
+        const totalCurrentAssets = num(balance?.TOTAL_CURRENT_ASSETS);
+        const totalCurrentLiab = num(balance?.TOTAL_CURRENT_LIAB);
+        const inventory = num(balance?.INVENTORY) || 0;
+        const revenue = num(main?.TOTALOPERATEREVE);
+        const netProfit = num(main?.PARENTNETPROFIT);
+        const totalProfit = num(income?.TOTAL_PROFIT);
+        const financeExpense = num(income?.FINANCE_EXPENSE);
+        const ocf = num(cashflow?.NETCASH_OPERATE);
+        let debtRatio = num(main?.ZCFZL);
+        if (debtRatio == null && totalAssets && totalLiabilities != null) {
+          debtRatio = totalLiabilities / totalAssets * 100;
+        }
+        let currentRatio = null;
+        if (totalCurrentAssets != null && totalCurrentLiab > 0) currentRatio = totalCurrentAssets / totalCurrentLiab;
+        if (currentRatio == null) currentRatio = num(main?.LD);
+        let quickRatio = null;
+        if (totalCurrentAssets != null && totalCurrentLiab > 0) {
+          quickRatio = (totalCurrentAssets - inventory) / totalCurrentLiab;
+        }
+        if (quickRatio == null) quickRatio = num(main?.SD);
+        let interestCoverage = null;
+        if (financeExpense != null) {
+          if (financeExpense > 0 && totalProfit != null) {
+            interestCoverage = (totalProfit + financeExpense) / financeExpense;
+          } else if (financeExpense <= 0 && totalProfit != null) {
+            interestCoverage = totalProfit > 0 ? 99 : 0;
+          }
+        }
+        const cashToShortDebt = shortDebt > 0 ? monetaryFunds != null ? monetaryFunds / shortDebt : null : 99;
+        const ocfToProfit = netProfit != null && netProfit > 0 && ocf != null ? ocf / netProfit : null;
+        const ocfToDebt = interestDebt > 0 && ocf != null ? ocf / interestDebt : null;
+        return {
+          reportDate: main?.REPORT_DATE ? String(main.REPORT_DATE).slice(0, 10) : null,
+          reportType: main?.REPORT_TYPE || main?.REPORT_DATE_NAME || null,
+          industry: balance?.INDUSTRY_NAME || income?.INDUSTRY_NAME || null,
+          totalAssets,
+          totalLiabilities,
+          totalEquity,
+          monetaryFunds,
+          shortDebt,
+          interestDebt,
+          inventory,
+          revenue,
+          netProfit,
+          totalProfit,
+          financeExpense,
+          ocf,
+          debtRatio: round(debtRatio, 2),
+          currentRatio: round(currentRatio, 2),
+          quickRatio: round(quickRatio, 2),
+          interestCoverage: round(interestCoverage, 2),
+          cashToShortDebt: cashToShortDebt === 99 ? 99 : round(cashToShortDebt, 2),
+          ocfToProfit: round(ocfToProfit, 2),
+          ocfToDebt: round(ocfToDebt, 2),
+          roe: round(num(main?.ROEJQ), 2),
+          netMargin: round(num(main?.XSJLL), 2),
+          grossMargin: round(num(main?.XSMLL), 2),
+          revenueGrowth: round(num(main?.TOTALOPERATEREVETZ), 2),
+          profitGrowth: round(num(main?.PARENTNETPROFITTZ), 2),
+          eps: round(num(main?.EPSJB), 3),
+          bps: round(num(main?.BPS), 2)
+        };
+      }
+      var RATING_SCORE = {
+        AAA: 20,
+        "AA+": 18,
+        AA: 15,
+        "AA-": 11,
+        "A+": 7,
+        A: 4,
+        "A-": 2,
+        "BBB+": 1,
+        BBB: 1,
+        "BBB-": 1,
+        BB: 0,
+        B: 0,
+        CCC: 0,
+        CC: 0,
+        C: 0
+      };
+      function gradeForScore(score) {
+        if (score >= 85) return { grade: "AAA", label: "\u6781\u4F4E\u8FDD\u7EA6\u98CE\u9669", level: "low" };
+        if (score >= 75) return { grade: "AA", label: "\u4F4E\u8FDD\u7EA6\u98CE\u9669", level: "low" };
+        if (score >= 65) return { grade: "A", label: "\u4E2D\u4F4E\u8FDD\u7EA6\u98CE\u9669", level: "mid" };
+        if (score >= 52) return { grade: "BBB", label: "\u4E2D\u7B49\u8FDD\u7EA6\u98CE\u9669", level: "mid" };
+        if (score >= 40) return { grade: "BB", label: "\u8F83\u9AD8\u8FDD\u7EA6\u98CE\u9669", level: "high" };
+        return { grade: "B", label: "\u9AD8\u8FDD\u7EA6\u98CE\u9669", level: "high" };
+      }
+      function evaluateCredit({ bondRating, financials = {}, remainingYears = null } = {}) {
+        const f = financials || {};
+        const isFinancial = /银行|保险|证券|多元金融|信托|期货|金融/.test(String(f.industry || ""));
+        const components = [];
+        const positives = [];
+        const risks = [];
+        const ratingText = normalizeBondRating(bondRating) || "";
+        const ratingKnown = Object.prototype.hasOwnProperty.call(RATING_SCORE, ratingText);
+        const ratingScore = ratingKnown ? RATING_SCORE[ratingText] : 8;
+        components.push({
+          key: "bondRating",
+          label: "\u503A\u5238\u4FE1\u7528\u8BC4\u7EA7",
+          score: ratingScore,
+          max: 20,
+          value: ratingText || "\u672A\u8BC4\u7EA7"
+        });
+        if (ratingKnown && (ratingText === "AAA" || ratingText === "AA+")) {
+          positives.push(`\u503A\u5238\u8BC4\u7EA7 ${ratingText}\uFF0C\u53D1\u884C\u4E3B\u4F53\u4FE1\u7528\u8D44\u8D28\u8F83\u597D`);
+        } else if (ratingKnown && /^(AA-|A|BBB|BB|B|CCC|CC|C)/.test(ratingText)) {
+          risks.push(`\u503A\u5238\u8BC4\u7EA7 ${ratingText}\uFF0C\u4FE1\u7528\u8D44\u8D28\u504F\u5F31`);
+        }
+        let debtScore = 7;
+        if (f.debtRatio != null) {
+          if (isFinancial) {
+            debtScore = 10;
+          } else if (f.debtRatio <= 30) {
+            debtScore = 15;
+            positives.push(`\u8D44\u4EA7\u8D1F\u503A\u7387 ${f.debtRatio}%\uFF0C\u6760\u6746\u6C34\u5E73\u4F4E`);
+          } else if (f.debtRatio <= 40) {
+            debtScore = 13;
+            positives.push(`\u8D44\u4EA7\u8D1F\u503A\u7387 ${f.debtRatio}%\uFF0C\u8D1F\u503A\u6C34\u5E73\u8F83\u4F4E`);
+          } else if (f.debtRatio <= 50) {
+            debtScore = 11;
+          } else if (f.debtRatio <= 60) {
+            debtScore = 8;
+          } else if (f.debtRatio <= 70) {
+            debtScore = 5;
+            if (!isFinancial) risks.push(`\u8D44\u4EA7\u8D1F\u503A\u7387 ${f.debtRatio}%\uFF0C\u8D1F\u503A\u504F\u9AD8`);
+          } else if (f.debtRatio <= 80) {
+            debtScore = 2;
+            if (!isFinancial) risks.push(`\u8D44\u4EA7\u8D1F\u503A\u7387 ${f.debtRatio}%\uFF0C\u507F\u503A\u538B\u529B\u8F83\u5927`);
+          } else {
+            debtScore = 0;
+            if (!isFinancial) risks.push(`\u8D44\u4EA7\u8D1F\u503A\u7387 ${f.debtRatio}%\uFF0C\u8D1F\u503A\u6C34\u5E73\u8FC7\u9AD8`);
+          }
+        }
+        components.push({
+          key: "debtRatio",
+          label: "\u8D44\u4EA7\u8D1F\u503A\u7387",
+          score: debtScore,
+          max: 15,
+          value: f.debtRatio != null ? `${f.debtRatio}%` : "\u6570\u636E\u7F3A\u5931"
+        });
+        let currentScore = 5;
+        if (f.currentRatio != null) {
+          if (isFinancial) {
+            currentScore = 6;
+          } else if (f.currentRatio >= 2) {
+            currentScore = 10;
+            positives.push(`\u6D41\u52A8\u6BD4\u7387 ${f.currentRatio}\uFF0C\u77ED\u671F\u507F\u503A\u80FD\u529B\u5145\u88D5`);
+          } else if (f.currentRatio >= 1.5) {
+            currentScore = 8;
+          } else if (f.currentRatio >= 1) {
+            currentScore = 6;
+          } else if (f.currentRatio >= 0.8) {
+            currentScore = 4;
+          } else if (f.currentRatio >= 0.6) {
+            currentScore = 2;
+            risks.push(`\u6D41\u52A8\u6BD4\u7387 ${f.currentRatio}\uFF0C\u77ED\u671F\u507F\u503A\u80FD\u529B\u504F\u5F31`);
+          } else {
+            currentScore = 0;
+            risks.push(`\u6D41\u52A8\u6BD4\u7387 ${f.currentRatio}\uFF0C\u77ED\u671F\u507F\u503A\u80FD\u529B\u5F31`);
+          }
+        }
+        components.push({
+          key: "currentRatio",
+          label: "\u6D41\u52A8\u6BD4\u7387",
+          score: currentScore,
+          max: 10,
+          value: f.currentRatio != null ? String(f.currentRatio) : "\u6570\u636E\u7F3A\u5931"
+        });
+        let icrScore = 5;
+        if (f.interestCoverage != null) {
+          if (isFinancial) {
+            icrScore = 5;
+          } else if (f.interestCoverage >= 10) {
+            icrScore = 10;
+            positives.push(`\u5229\u606F\u4FDD\u969C\u500D\u6570 ${f.interestCoverage}\uFF0C\u5229\u606F\u8986\u76D6\u5145\u5206`);
+          } else if (f.interestCoverage >= 5) {
+            icrScore = 8;
+            positives.push(`\u5229\u606F\u4FDD\u969C\u500D\u6570 ${f.interestCoverage}\uFF0C\u5229\u606F\u8986\u76D6\u8F83\u597D`);
+          } else if (f.interestCoverage >= 3) {
+            icrScore = 6;
+          } else if (f.interestCoverage >= 1.5) {
+            icrScore = 3;
+          } else if (f.interestCoverage >= 1) {
+            icrScore = 1;
+            risks.push(`\u5229\u606F\u4FDD\u969C\u500D\u6570 ${f.interestCoverage}\uFF0C\u5229\u606F\u8986\u76D6\u4E0D\u8DB3`);
+          } else {
+            icrScore = 0;
+            risks.push(`\u5229\u606F\u4FDD\u969C\u500D\u6570 ${f.interestCoverage}\uFF0C\u76C8\u5229\u65E0\u6CD5\u8986\u76D6\u5229\u606F`);
+          }
+        }
+        components.push({
+          key: "interestCoverage",
+          label: "\u5229\u606F\u4FDD\u969C\u500D\u6570",
+          score: icrScore,
+          max: 10,
+          value: f.interestCoverage != null ? String(f.interestCoverage) : "\u6570\u636E\u7F3A\u5931"
+        });
+        let cashScore = 5;
+        if (isFinancial) {
+          cashScore = 5;
+        } else if (f.cashToShortDebt === 99 || f.shortDebt === 0) {
+          cashScore = 10;
+        } else if (f.cashToShortDebt != null) {
+          if (f.cashToShortDebt >= 2) {
+            cashScore = 10;
+            positives.push(`\u8D27\u5E01\u8D44\u91D1\u8986\u76D6\u77ED\u671F\u6709\u606F\u8D1F\u503A ${f.cashToShortDebt} \u500D\uFF0C\u73B0\u91D1\u8F83\u5145\u88D5`);
+          } else if (f.cashToShortDebt >= 1) {
+            cashScore = 8;
+          } else if (f.cashToShortDebt >= 0.5) {
+            cashScore = 5;
+          } else if (f.cashToShortDebt >= 0.2) {
+            cashScore = 2;
+            risks.push(`\u8D27\u5E01\u8D44\u91D1\u4EC5\u8986\u76D6\u77ED\u671F\u6709\u606F\u8D1F\u503A ${f.cashToShortDebt} \u500D`);
+          } else {
+            cashScore = 0;
+            risks.push(`\u8D27\u5E01\u8D44\u91D1\u4EC5\u8986\u76D6\u77ED\u671F\u6709\u606F\u8D1F\u503A ${f.cashToShortDebt} \u500D\uFF0C\u77ED\u671F\u5151\u4ED8\u538B\u529B\u5927`);
+          }
+        }
+        components.push({
+          key: "cashToShortDebt",
+          label: "\u8D27\u5E01\u8D44\u91D1/\u77ED\u671F\u6709\u606F\u8D1F\u503A",
+          score: cashScore,
+          max: 10,
+          value: f.cashToShortDebt === 99 || f.shortDebt === 0 ? "\u65E0\u77ED\u671F\u6709\u606F\u8D1F\u503A" : f.cashToShortDebt != null ? `${f.cashToShortDebt} \u500D` : "\u6570\u636E\u7F3A\u5931"
+        });
+        let cashflowScore = 4;
+        if (isFinancial) {
+          cashflowScore = 5;
+        } else if (f.ocf != null) {
+          if (f.ocf > 0) {
+            cashflowScore = 5;
+          } else {
+            cashflowScore = 0;
+            risks.push("\u7ECF\u8425\u73B0\u91D1\u6D41\u51C0\u989D\u4E3A\u8D1F");
+          }
+          if (f.netProfit != null && f.netProfit > 0 && f.ocfToProfit != null) {
+            if (f.ocfToProfit >= 1) {
+              cashflowScore += 5;
+              positives.push(`\u7ECF\u8425\u73B0\u91D1\u6D41/\u51C0\u5229\u6DA6 ${f.ocfToProfit}\uFF0C\u5229\u6DA6\u542B\u91D1\u91CF\u9AD8`);
+            } else if (f.ocfToProfit >= 0.5) {
+              cashflowScore += 3;
+            } else if (f.ocfToProfit > 0) {
+              cashflowScore += 1;
+              risks.push(`\u7ECF\u8425\u73B0\u91D1\u6D41/\u51C0\u5229\u6DA6 ${f.ocfToProfit}\uFF0C\u5229\u6DA6\u73B0\u91D1\u542B\u91CF\u504F\u4F4E`);
+            } else {
+              risks.push("\u7ECF\u8425\u73B0\u91D1\u6D41\u4E0E\u51C0\u5229\u6DA6\u80CC\u79BB");
+            }
+          }
+        }
+        components.push({
+          key: "cashflow",
+          label: "\u7ECF\u8425\u73B0\u91D1\u6D41\u8D28\u91CF",
+          score: cashflowScore,
+          max: 10,
+          value: f.ocf != null ? f.netProfit && f.netProfit > 0 && f.ocfToProfit != null ? `OCF/\u51C0\u5229\u6DA6 ${f.ocfToProfit}` : f.ocf > 0 ? "\u7ECF\u8425\u73B0\u91D1\u6D41\u4E3A\u6B63" : "\u7ECF\u8425\u73B0\u91D1\u6D41\u4E3A\u8D1F" : "\u6570\u636E\u7F3A\u5931"
+        });
+        let profitScore = 0;
+        if (f.netProfit != null) {
+          if (f.netProfit > 0) {
+            profitScore += 5;
+          } else {
+            risks.push("\u51C0\u5229\u6DA6\u4E3A\u8D1F\uFF0C\u5904\u4E8E\u4E8F\u635F\u72B6\u6001");
+          }
+        } else {
+          profitScore += 2;
+        }
+        if (f.roe != null) {
+          if (f.roe >= 15) {
+            profitScore += 5;
+            positives.push(`ROE ${f.roe}%\uFF0C\u76C8\u5229\u80FD\u529B\u5F3A`);
+          } else if (f.roe >= 10) {
+            profitScore += 4;
+            positives.push(`ROE ${f.roe}%\uFF0C\u76C8\u5229\u80FD\u529B\u8F83\u597D`);
+          } else if (f.roe >= 6) {
+            profitScore += 2;
+          } else if (f.roe >= 0) {
+            profitScore += 1;
+          } else {
+            risks.push(`ROE ${f.roe}%\uFF0C\u80A1\u4E1C\u56DE\u62A5\u4E3A\u8D1F`);
+          }
+        } else {
+          profitScore += 2;
+        }
+        if (f.netMargin != null) {
+          if (f.netMargin >= 10) {
+            profitScore += 5;
+            positives.push(`\u9500\u552E\u51C0\u5229\u7387 ${f.netMargin}%\uFF0C\u76C8\u5229\u8D28\u91CF\u8F83\u597D`);
+          } else if (f.netMargin >= 5) {
+            profitScore += 3;
+          } else if (f.netMargin >= 0) {
+            profitScore += 1;
+          } else {
+            risks.push(`\u9500\u552E\u51C0\u5229\u7387 ${f.netMargin}%\uFF0C\u4E3B\u8425\u4E8F\u635F`);
+          }
+        } else {
+          profitScore += 2;
+        }
+        components.push({
+          key: "profitability",
+          label: "\u76C8\u5229\u80FD\u529B",
+          score: Math.min(15, profitScore),
+          max: 15,
+          value: f.roe != null ? `ROE ${f.roe}%` : "\u6570\u636E\u7F3A\u5931"
+        });
+        let growthScore = 0;
+        if (f.revenueGrowth != null) {
+          if (f.revenueGrowth >= 10) growthScore += 5;
+          else if (f.revenueGrowth >= 0) growthScore += 3;
+          else if (f.revenueGrowth >= -10) growthScore += 1;
+          else risks.push(`\u8425\u4E1A\u6536\u5165\u540C\u6BD4\u4E0B\u6ED1 ${Math.abs(f.revenueGrowth)}%`);
+        } else {
+          growthScore += 2;
+        }
+        if (f.profitGrowth != null) {
+          if (f.profitGrowth >= 10) growthScore += 5;
+          else if (f.profitGrowth >= 0) growthScore += 3;
+          else if (f.profitGrowth >= -10) growthScore += 1;
+          else risks.push(`\u51C0\u5229\u6DA6\u540C\u6BD4\u4E0B\u6ED1 ${Math.abs(f.profitGrowth)}%`);
+        } else {
+          growthScore += 2;
+        }
+        if (f.revenueGrowth != null && f.revenueGrowth >= 10 && f.profitGrowth != null && f.profitGrowth >= 10) {
+          positives.push("\u8425\u6536\u4E0E\u51C0\u5229\u6DA6\u540C\u6B65\u589E\u957F\uFF0C\u6210\u957F\u6027\u8F83\u597D");
+        }
+        components.push({
+          key: "growth",
+          label: "\u6210\u957F\u6027",
+          score: Math.min(10, growthScore),
+          max: 10,
+          value: f.revenueGrowth != null || f.profitGrowth != null ? `\u8425\u6536 ${f.revenueGrowth != null ? f.revenueGrowth + "%" : "\u2014"} / \u51C0\u5229 ${f.profitGrowth != null ? f.profitGrowth + "%" : "\u2014"}` : "\u6570\u636E\u7F3A\u5931"
+        });
+        if (remainingYears != null && remainingYears > 0 && remainingYears <= 1) {
+          risks.push(`\u8DDD\u5230\u671F\u4EC5 ${remainingYears} \u5E74\uFF0C\u5151\u4ED8\u538B\u529B\u4E34\u8FD1`);
+        }
+        const score = Math.max(0, Math.min(100, Math.round(components.reduce((s, c) => s + c.score, 0))));
+        const { grade, label, level } = gradeForScore(score);
+        const reportText = f.reportType || (f.reportDate ? f.reportDate.slice(0, 7) : "\u6700\u65B0\u8D22\u62A5");
+        return {
+          score,
+          grade,
+          label,
+          level,
+          isFinancial,
+          reportDate: f.reportDate || null,
+          reportType: f.reportType || null,
+          industry: f.industry || null,
+          summary: `\u57FA\u4E8E ${reportText}${f.reportDate ? `\uFF08${f.reportDate}\uFF09` : ""}\uFF0C\u8D22\u52A1\u8BC4\u5206 ${score}/100\uFF0C\u8FDD\u7EA6\u98CE\u9669\u8BC4\u7EA7 ${grade}\uFF08${label}\uFF09`,
+          components,
+          positives,
+          risks
+        };
+      }
+      var ratingCache = /* @__PURE__ */ new Map();
+      var RATING_TTL = 6 * 3600 * 1e3;
+      async function loadCbRating2(stockCode, bondRating, { remainingYears = null, nowMs = Date.now() } = {}) {
+        const code = String(stockCode || "").trim();
+        if (!/^\d{6}$/.test(code)) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
+        const cacheKey = `${code}|${bondRating || ""}`;
+        const cached = ratingCache.get(cacheKey);
+        if (cached && nowMs - cached.ts < RATING_TTL) return cached.data;
+        const secucode = toSecucode(code);
+        const [main, balance, income, cashflow] = await Promise.all([
+          fetchLatestReport("RPT_F10_FINANCE_MAINFINADATA", secucode).catch(() => null),
+          fetchLatestReport("RPT_F10_FINANCE_GBALANCE", secucode).catch(() => null),
+          fetchLatestReport("RPT_DMSK_FN_INCOME", secucode).catch(() => null),
+          fetchLatestReport("RPT_DMSK_FN_CASHFLOW", secucode).catch(() => null)
+        ]);
+        if (!main && !balance && !income && !cashflow) {
+          throw new Error("\u672A\u83B7\u53D6\u5230\u8BE5\u516C\u53F8\u8D22\u62A5\u6570\u636E");
+        }
+        const financials = buildFinancials({ main, balance, income, cashflow });
+        const credit = evaluateCredit({ bondRating, financials, remainingYears });
+        const data = {
+          stockCode: code,
+          secucode,
+          bondRating: bondRating || null,
+          ...credit,
+          financials
+        };
+        ratingCache.set(cacheKey, { ts: nowMs, data });
+        return data;
+      }
+      module.exports = {
+        fetchJson,
+        toSecucode,
+        fetchCbRows,
+        mergeCbList,
+        loadCbList: loadCbList2,
+        buildFinancials,
+        evaluateCredit,
+        loadCbRating: loadCbRating2,
+        gradeForScore,
+        normalizeBondRating,
+        RATING_SCORE
+      };
+    }
+  });
+
   // src/web/api-web.js
   var { analyze } = require_strategy();
+  var { loadCbList, loadCbRating } = require_convertible();
   var KLINE_HOST = "https://web.ifzq.gtimg.cn";
   var QUOTE_HOST = "https://qt.gtimg.cn";
   function decodeEscaped(str) {
@@ -727,6 +1258,20 @@
     async load(input, params) {
       try {
         return { ok: true, data: await loadStock(input, params || {}) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async cbList() {
+      try {
+        return { ok: true, data: await loadCbList() };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async cbRating(stockCode, bondRating, remainingYears) {
+      try {
+        return { ok: true, data: await loadCbRating(stockCode, bondRating, { remainingYears }) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
