@@ -2,18 +2,18 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://datacenter-web.eastmoney.com https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn https://quotes.sina.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://datacenter-web.eastmoney.com https://push2his.eastmoney.com https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0e131c" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.2.1" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.2.1" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.2.1" />
+  <link rel="manifest" href="manifest.json?v=1.2.2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.2.2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.2.2" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.2.1" />
+  <link rel="stylesheet" href="styles.css?v=1.2.2" />
 </head>
 <body>
   <header class="topbar">
@@ -307,20 +307,27 @@
         <span id="cbCount" class="cb-count">—</span>
       </div>
       <div id="cbHint" class="cb-hint">点击“双低可转债”加载最新行情与评级。</div>
-      <div class="cb-table-wrap">
+      <div id="cbLoading" class="cb-loading hidden">
+        <div class="spinner"></div>
+        <div id="cbLoadingText" class="cb-loading-text">正在加载全部可转债指标…</div>
+        <div class="cb-progress"><i id="cbProgressBar"></i></div>
+        <button id="cbRetryBtn" class="cb-mini hidden" type="button">重新加载</button>
+      </div>
+      <div class="cb-table-wrap" id="cbTableWrap">
         <table class="cb-table">
           <thead>
             <tr>
               <th>#</th>
               <th>转债</th>
-              <th class="num">现价</th>
-              <th class="num">溢价率</th>
-              <th class="num">双低值</th>
-              <th class="num" title="按到期赎回价（含最后一期利息）估算，未考虑提前强赎/回售">到期收益率</th>
+              <th class="num sortable" data-sort="price">现价</th>
+              <th class="num sortable" data-sort="premiumPct">溢价率</th>
+              <th class="num sortable" data-sort="doubleLow">双低值</th>
+              <th class="num sortable" data-sort="ytm" title="按到期赎回价（含最后一期利息）估算，未考虑提前强赎/回售">到期收益率</th>
+              <th class="num sortable" data-sort="remainingScale" title="最新剩余规模（亿元）">剩余规模</th>
               <th>正股</th>
-              <th class="num" title="正股近60个交易日年化历史波动率">正股波动率</th>
-              <th>债券评级</th>
-              <th>财务评级（违约风险）</th>
+              <th class="num sortable" data-sort="volatility" title="正股近60个交易日年化历史波动率">正股波动率</th>
+              <th class="sortable" data-sort="bondRating">债券评级</th>
+              <th class="sortable" data-sort="creditScore">财务评级（违约风险）</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -329,15 +336,15 @@
         <div id="cbEmpty" class="cb-empty hidden">当前筛选条件下没有可转债，请放宽双低值或价格上限。</div>
       </div>
       <div id="cbDetail" class="cb-detail hidden"></div>
-      <div class="cb-foot">数据来源：东方财富公开接口（可转债行情、公司财报）、腾讯行情（正股K线）。双低策略、到期收益率与财务评级仅供研究参考，不构成投资建议。</div>
+      <div class="cb-foot">数据来源：东方财富公开接口（可转债行情、公司财报）、东方财富/腾讯/新浪行情（正股K线）。双低策略、到期收益率与财务评级仅供研究参考，不构成投资建议。</div>
     </div>
   </div>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.2.1"></script>
-  <script src="api-web.js?v=1.2.1"></script>
-  <script src="alert-config.js?v=1.2.1"></script>
-  <script src="app.js?v=1.2.1"></script>
-  <script src="alerts.js?v=1.2.1"></script>
-  <script src="cb.js?v=1.2.1"></script>
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.2.2"></script>
+  <script src="api-web.js?v=1.2.2"></script>
+  <script src="alert-config.js?v=1.2.2"></script>
+  <script src="app.js?v=1.2.2"></script>
+  <script src="alerts.js?v=1.2.2"></script>
+  <script src="cb.js?v=1.2.2"></script>
 </body>
 </html>

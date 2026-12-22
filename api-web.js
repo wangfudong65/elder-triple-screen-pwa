@@ -479,6 +479,18 @@
           clearTimeout(timer);
         }
       }
+      async function fetchText(url, { timeout = 15e3 } = {}) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const headers = isNode() ? { "User-Agent": UA } : {};
+          const res = await fetch(url, { headers, signal: controller.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.text();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       var num = (x) => {
         if (x == null || x === "") return null;
         const n = Number(x);
@@ -489,6 +501,12 @@
         const p = 10 ** digits;
         return Math.round(Number(v) * p) / p;
       };
+      function toBondSecucode(bondCode) {
+        const code = String(bondCode || "").trim();
+        if (/^11/.test(code)) return `${code}.SH`;
+        if (/^12/.test(code)) return `${code}.SZ`;
+        return null;
+      }
       function toSecucode(stockCode) {
         const code = String(stockCode || "").trim();
         if (/^6/.test(code)) return `${code}.SH`;
@@ -614,7 +632,7 @@
         }
         return rows;
       }
-      function mergeCbList(rows, nowMs = Date.now()) {
+      function mergeCbList(rows, nowMs = Date.now(), remainingMap = null) {
         const seen = /* @__PURE__ */ new Set();
         const items = [];
         for (const r of rows || []) {
@@ -657,6 +675,7 @@
             expireDate: r.EXPIRE_DATE ? String(r.EXPIRE_DATE).slice(0, 10) : null,
             listingDate: r.LISTING_DATE ? String(r.LISTING_DATE).slice(0, 10) : null,
             remainingYears: remainingYears != null ? round(remainingYears, 2) : null,
+            remainingScale: remainingMap && remainingMap.has(code) ? remainingMap.get(code) : null,
             redeemPercent: redeemPercent != null ? round(redeemPercent, 2) : null,
             ytm
           });
@@ -664,11 +683,188 @@
         items.sort((a, b) => a.doubleLow - b.doubleLow || a.price - b.price);
         return items;
       }
-      async function loadCbList2({ nowMs = Date.now() } = {}) {
+      var FIN_MAIN_COLUMNS = "SECUCODE,REPORT_DATE,REPORT_TYPE,ZCFZL,ROEJQ,XSJLL,TOTALOPERATEREVE,PARENTNETPROFIT,TOTALOPERATEREVETZ,PARENTNETPROFITTZ,LD,SD,MGJYXJJE,EPSJB,NCO_NETPROFIT,INTEREST_COVERAGE_RATIO,INTEREST_DEBT_RATIO";
+      var FIN_BALANCE_COLUMNS = "SECUCODE,REPORT_DATE,TOTAL_ASSETS,TOTAL_LIABILITIES,TOTAL_EQUITY,MONETARYFUNDS,SHORT_LOAN,NONCURRENT_LIAB_1YEAR,SHORT_BOND_PAYABLE,BOND_PAYABLE,LONG_LOAN,LEASE_LIAB,TOTAL_CURRENT_ASSETS,TOTAL_CURRENT_LIAB,INVENTORY";
+      var FIN_INCOME_COLUMNS = "SECUCODE,REPORT_DATE,INDUSTRY_NAME,TOTAL_PROFIT,FINANCE_EXPENSE";
+      var FIN_CASHFLOW_COLUMNS = "SECUCODE,REPORT_DATE,NETCASH_OPERATE";
+      async function mapLimit(list, limit, worker) {
+        let index = 0;
+        const runners = Array.from({ length: Math.min(limit, list.length) }, async () => {
+          while (index < list.length) {
+            const i = index++;
+            await worker(list[i], i);
+          }
+        });
+        await Promise.all(runners);
+      }
+      function guessLatestReportDate(nowMs = Date.now()) {
+        const d = new Date(nowMs + 8 * 3600 * 1e3);
+        const y = d.getUTCFullYear();
+        const m = d.getUTCMonth() + 1;
+        if (m >= 11) return `${y}-09-30`;
+        if (m >= 9) return `${y}-06-30`;
+        if (m >= 5) return `${y}-03-31`;
+        return `${y - 1}-09-30`;
+      }
+      async function fetchReportBatch(reportName, columns, filter) {
+        const url = `${DC_URL}?reportName=${reportName}&columns=${columns}&filter=${encodeURIComponent(
+          filter
+        )}&pageNumber=1&pageSize=200&sortColumns=SECUCODE&sortTypes=1`;
+        const j = await fetchJson(url, { timeout: 2e4 });
+        return Array.isArray(j?.result?.data) ? j.result.data : [];
+      }
+      async function enrichCbItems(items, { nowMs = Date.now(), onProgress } = {}) {
+        const uniqueStocks = [];
+        const seenStocks = /* @__PURE__ */ new Set();
+        for (const item of items) {
+          if (item.stockCode && /^\d{6}$/.test(item.stockCode) && !seenStocks.has(item.stockCode)) {
+            seenStocks.add(item.stockCode);
+            uniqueStocks.push(item.stockCode);
+          }
+        }
+        const ratingsTotal = items.length;
+        const volsTotal = uniqueStocks.length;
+        let ratingsDone = 0;
+        let volsDone = 0;
+        const emit = () => {
+          if (typeof onProgress === "function") {
+            onProgress({ ratingsDone, ratingsTotal, volsDone, volsTotal });
+          }
+        };
+        emit();
+        let reportDate = null;
+        const sample = uniqueStocks.find((c) => /^\d{6}$/.test(c));
+        if (sample) {
+          const main = await fetchLatestReport("RPT_F10_FINANCE_MAINFINADATA", toSecucode(sample)).catch(() => null);
+          if (main?.REPORT_DATE) reportDate = String(main.REPORT_DATE).slice(0, 10);
+        }
+        if (!reportDate) reportDate = guessLatestReportDate(nowMs);
+        const secucodes = uniqueStocks.map(toSecucode);
+        const bondSecuByCode = /* @__PURE__ */ new Map();
+        for (const item of items) {
+          const bs = toBondSecucode(item.code);
+          if (bs) bondSecuByCode.set(item.code, bs);
+        }
+        const bondSecucodes = Array.from(new Set(bondSecuByCode.values()));
+        const mainMap = /* @__PURE__ */ new Map();
+        const balanceMap = /* @__PURE__ */ new Map();
+        const incomeMap = /* @__PURE__ */ new Map();
+        const cashflowMap = /* @__PURE__ */ new Map();
+        const remainMap = /* @__PURE__ */ new Map();
+        const runFinancials = async () => {
+          const batchSize = 40;
+          const batches = [];
+          for (let i = 0; i < secucodes.length; i += batchSize) batches.push(secucodes.slice(i, i + batchSize));
+          await mapLimit(batches, 2, async (batch) => {
+            const list = batch.map((c) => `"${c}"`).join(",");
+            const secuFilter = `(SECUCODE in (${list}))`;
+            const filter = `${secuFilter}(REPORT_DATE='${reportDate}')`;
+            const [mainRows, balRows, incRows, cfRows] = await Promise.all([
+              fetchReportBatch("RPT_F10_FINANCE_MAINFINADATA", FIN_MAIN_COLUMNS, filter).catch(() => []),
+              fetchReportBatch("RPT_F10_FINANCE_GBALANCE", FIN_BALANCE_COLUMNS, filter).catch(() => []),
+              fetchReportBatch("RPT_DMSK_FN_INCOME", FIN_INCOME_COLUMNS, filter).catch(() => []),
+              fetchReportBatch("RPT_DMSK_FN_CASHFLOW", FIN_CASHFLOW_COLUMNS, filter).catch(() => [])
+            ]);
+            for (const r of mainRows) if (r?.SECUCODE) mainMap.set(r.SECUCODE, r);
+            for (const r of balRows) if (r?.SECUCODE) balanceMap.set(r.SECUCODE, r);
+            for (const r of incRows) if (r?.SECUCODE) incomeMap.set(r.SECUCODE, r);
+            for (const r of cfRows) if (r?.SECUCODE) cashflowMap.set(r.SECUCODE, r);
+          });
+          const bondBatches = [];
+          for (let i = 0; i < bondSecucodes.length; i += batchSize) {
+            bondBatches.push(bondSecucodes.slice(i, i + batchSize));
+          }
+          await mapLimit(bondBatches, 2, async (batch) => {
+            const list = batch.map((c) => `"${c}"`).join(",");
+            const rows = await fetchReportBatch(
+              "RPT_BOND_BS_INFO",
+              "SECUCODE,REMAINVOL_F,BOND_BALANCE",
+              `(SECUCODE in (${list}))`
+            ).catch(() => []);
+            for (const r of rows) {
+              if (!r?.SECUCODE) continue;
+              const v = num(r.REMAINVOL_F);
+              if (v != null && v > 0) remainMap.set(r.SECUCODE, round(v, 2));
+            }
+          });
+          const missingBonds = bondSecucodes.filter((b) => !remainMap.has(b));
+          await mapLimit(missingBonds, 4, async (b) => {
+            const rem = await fetchLatestReport("RPT_BOND_BS_INFO", b).catch(() => null);
+            const rv = rem ? num(rem.REMAINVOL_F) : null;
+            if (rv != null && rv > 0) remainMap.set(b, round(rv, 2));
+          });
+          const missing = secucodes.filter((sc) => !mainMap.has(sc) || !balanceMap.has(sc));
+          await mapLimit(missing, 4, async (sc) => {
+            const [main, bal, inc, cf] = await Promise.all([
+              fetchLatestReport("RPT_F10_FINANCE_MAINFINADATA", sc).catch(() => null),
+              fetchLatestReport("RPT_F10_FINANCE_GBALANCE", sc).catch(() => null),
+              fetchLatestReport("RPT_DMSK_FN_INCOME", sc).catch(() => null),
+              fetchLatestReport("RPT_DMSK_FN_CASHFLOW", sc).catch(() => null)
+            ]);
+            if (main) mainMap.set(sc, main);
+            if (bal) balanceMap.set(sc, bal);
+            if (inc) incomeMap.set(sc, inc);
+            if (cf) cashflowMap.set(sc, cf);
+          });
+          for (const item of items) {
+            const sc = item.stockCode && /^\d{6}$/.test(item.stockCode) ? toSecucode(item.stockCode) : null;
+            const main = sc ? mainMap.get(sc) : null;
+            const balance = sc ? balanceMap.get(sc) : null;
+            const income = sc ? incomeMap.get(sc) : null;
+            const cashflow = sc ? cashflowMap.get(sc) : null;
+            const bondSecu = bondSecuByCode.get(item.code);
+            if (bondSecu && remainMap.has(bondSecu)) item.remainingScale = remainMap.get(bondSecu);
+            if (!main && !balance && !income && !cashflow) {
+              item.credit = null;
+            } else {
+              const financials = buildFinancials({ main, balance, income, cashflow });
+              const credit = evaluateCredit({
+                bondRating: item.rating,
+                financials,
+                remainingYears: item.remainingYears
+              });
+              credit.financials = financials;
+              credit.bondRating = item.rating || null;
+              credit.stockCode = item.stockCode;
+              item.credit = credit;
+            }
+            ratingsDone++;
+            emit();
+          }
+        };
+        const runVols = async () => {
+          const volMap = /* @__PURE__ */ new Map();
+          await mapLimit(uniqueStocks, 4, async (code, index) => {
+            try {
+              const prefer = index % 2 === 0 ? "eastmoney" : "tencent";
+              const data = await loadCbVolatility2(code, { nowMs, prefer });
+              volMap.set(code, data);
+            } catch {
+            }
+            await new Promise((r) => setTimeout(r, 50));
+            volsDone++;
+            emit();
+          });
+          for (const item of items) {
+            const data = volMap.get(item.stockCode);
+            item.volatility = data ? data.volatility : null;
+            item.volDays = data ? data.days : null;
+            item.volAsOf = data ? data.asOf : null;
+          }
+        };
+        await Promise.all([runFinancials(), runVols()]);
+      }
+      async function loadCbList2({ nowMs = Date.now(), full = true, onProgress } = {}) {
         const rows = await fetchCbRows();
         const items = mergeCbList(rows, nowMs);
         if (!items.length) throw new Error("\u672A\u83B7\u53D6\u5230\u53EF\u8F6C\u503A\u884C\u60C5\u6570\u636E");
-        return { updatedAt: new Date(nowMs).toISOString(), total: items.length, items };
+        if (full) await enrichCbItems(items, { nowMs, onProgress });
+        return {
+          updatedAt: new Date(nowMs).toISOString(),
+          remainingScaleDate: null,
+          total: items.length,
+          items
+        };
       }
       function toStockSymbol(stockCode) {
         const code = String(stockCode || "").trim();
@@ -688,29 +884,144 @@
         return round(Math.sqrt(variance * 252) * 100, 2);
       }
       var volCache = /* @__PURE__ */ new Map();
-      var VOL_TTL = 30 * 60 * 1e3;
-      async function loadCbVolatility2(stockCode, { nowMs = Date.now(), days = 60 } = {}) {
+      var VOL_TTL = 6 * 3600 * 1e3;
+      var sourceHealth = {
+        eastmoney: { fails: 0, until: 0 },
+        tencent: { fails: 0, until: 0 },
+        sina: { fails: 0, until: 0 }
+      };
+      var SOURCE_FAIL_LIMIT = 4;
+      var SOURCE_COOLDOWN = 60 * 1e3;
+      function toEastmoneySecid(stockCode) {
         const code = String(stockCode || "").trim();
-        const symbol = toStockSymbol(code);
-        if (!symbol) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
-        const cached = volCache.get(code);
-        if (cached && nowMs - cached.ts < VOL_TTL) return cached.data;
+        if (!/^\d{6}$/.test(code)) return null;
+        if (/^[69]/.test(code)) return `1.${code}`;
+        if (/^[02348]/.test(code)) return `0.${code}`;
+        return null;
+      }
+      async function fetchVolClosesEastmoney(code, days) {
+        const secid = toEastmoneySecid(code);
+        if (!secid) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
+        const lmt = Math.max(days + 1, 61);
+        const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=1&end=20500101&lmt=${lmt}`;
+        const j = await fetchJson(url, { timeout: 12e3 });
+        const klines = j?.data?.klines;
+        if (!Array.isArray(klines) || !klines.length) throw new Error("\u672A\u83B7\u53D6\u5230\u6B63\u80A1K\u7EBF\u6570\u636E");
+        const rows = klines.map((s) => String(s).split(",")).filter((p) => p.length >= 3);
+        const closes = rows.map((p) => Number(p[2])).filter((v) => Number.isFinite(v) && v > 0);
+        if (closes.length < 21) throw new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u6CE2\u52A8\u7387");
+        return { closes, asOf: rows.length ? rows[rows.length - 1][0] : null, source: "eastmoney" };
+      }
+      async function fetchVolClosesTencent(symbol, days) {
         const count = Math.max(80, days + 20);
         const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,${count},qfq`;
         const j = await fetchJson(url, { timeout: 12e3 });
         const node = j?.data?.[symbol] || j?.data?.data?.[symbol] || {};
         const rows = node["qfqday"] || node.day || [];
         const closes = rows.map((row) => Number(row[2])).filter((v) => Number.isFinite(v) && v > 0);
-        const windowCloses = closes.slice(-(days + 1));
+        if (closes.length < 21) throw new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u6CE2\u52A8\u7387");
+        const lastRow = rows[rows.length - 1];
+        return { closes, asOf: lastRow ? String(lastRow[0]) : null, source: "tencent" };
+      }
+      function fetchSinaKlineRows(symbol, count) {
+        const path = `/cn/api/jsonp_v2.php/var%20__VAR__=/CN_MarketDataService.getKLineData?symbol=${symbol}&scale=240&ma=no&datalen=${count}`;
+        if (typeof document !== "undefined") {
+          const varName = `_sinaK_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          return new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            let settled = false;
+            const cleanup = () => {
+              clearTimeout(timer);
+              script.onload = null;
+              script.onerror = null;
+              if (script.parentNode) script.parentNode.removeChild(script);
+              try {
+                window[varName] = void 0;
+              } catch {
+              }
+            };
+            const finish = (fn, arg) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              fn(arg);
+            };
+            const timer = setTimeout(() => finish(reject, new Error("\u65B0\u6D6AK\u7EBF\u8D85\u65F6")), 12e3);
+            script.charset = "utf-8";
+            script.onload = () => {
+              const data = window[varName];
+              if (Array.isArray(data) && data.length) finish(resolve, data);
+              else finish(reject, new Error("\u65B0\u6D6AK\u7EBF\u6570\u636E\u65E0\u6548"));
+            };
+            script.onerror = () => finish(reject, new Error("\u65B0\u6D6AK\u7EBF\u52A0\u8F7D\u5931\u8D25"));
+            script.src = `https://quotes.sina.cn${path.replace("__VAR__", varName)}&_=${Date.now()}`;
+            document.head.appendChild(script);
+          });
+        }
+        const url = `https://quotes.sina.cn${path.replace("__VAR__", "_sinaK")}`;
+        return fetchText(url, { timeout: 12e3 }).then((text) => {
+          const m = /var\s+_sinaK\s*=\s*\((\[[\s\S]*\])\)\s*;?/.exec(text);
+          if (!m) throw new Error("\u65B0\u6D6AK\u7EBF\u6570\u636E\u65E0\u6548");
+          const data = JSON.parse(m[1]);
+          if (!Array.isArray(data) || !data.length) throw new Error("\u65B0\u6D6AK\u7EBF\u6570\u636E\u65E0\u6548");
+          return data;
+        });
+      }
+      async function fetchVolClosesSina(code, days) {
+        const symbol = toStockSymbol(code);
+        if (!symbol) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
+        const count = Math.max(days + 1, 61);
+        const rows = await fetchSinaKlineRows(symbol, count);
+        const closes = rows.map((r) => Number(r.close)).filter((v) => Number.isFinite(v) && v > 0);
+        if (closes.length < 21) throw new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u6CE2\u52A8\u7387");
+        const last = rows[rows.length - 1];
+        return {
+          closes,
+          asOf: last && last.day ? String(last.day).slice(0, 10) : null,
+          source: "sina"
+        };
+      }
+      async function loadCbVolatility2(stockCode, { nowMs = Date.now(), days = 60, prefer = "eastmoney" } = {}) {
+        const code = String(stockCode || "").trim();
+        const symbol = toStockSymbol(code);
+        if (!symbol) throw new Error("\u6B63\u80A1\u4EE3\u7801\u65E0\u6548");
+        const cached = volCache.get(code);
+        if (cached && nowMs - cached.ts < VOL_TTL) return cached.data;
+        const eastmoney = { name: "eastmoney", fn: () => fetchVolClosesEastmoney(code, days) };
+        const tencent = { name: "tencent", fn: () => fetchVolClosesTencent(symbol, days) };
+        const sina = { name: "sina", fn: () => fetchVolClosesSina(code, days) };
+        const fetchers = prefer === "tencent" ? [tencent, eastmoney, sina] : [eastmoney, tencent, sina];
+        let result = null;
+        let lastError = null;
+        const now = Date.now();
+        for (const { name, fn } of fetchers) {
+          const health = sourceHealth[name];
+          if (now < health.until) continue;
+          try {
+            result = await fn();
+            health.fails = 0;
+            health.until = 0;
+            break;
+          } catch (e) {
+            lastError = e;
+            health.fails += 1;
+            if (health.fails >= SOURCE_FAIL_LIMIT) {
+              health.fails = 0;
+              health.until = Date.now() + SOURCE_COOLDOWN;
+            }
+          }
+        }
+        if (!result) throw lastError || new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u83B7\u53D6\u5931\u8D25");
+        const windowCloses = result.closes.slice(-(days + 1));
         const volatility = calcVolatility(windowCloses);
         if (volatility == null) throw new Error("\u6B63\u80A1K\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u6CE2\u52A8\u7387");
-        const lastRow = rows[rows.length - 1];
         const data = {
           stockCode: code,
           symbol,
           volatility,
           days: Math.min(days, windowCloses.length - 1),
-          asOf: lastRow ? String(lastRow[0]) : null
+          asOf: result.asOf,
+          source: result.source
         };
         volCache.set(code, { ts: nowMs, data });
         return data;
@@ -1121,8 +1432,11 @@
       module.exports = {
         fetchJson,
         toSecucode,
+        toEastmoneySecid,
         fetchCbRows,
+        toBondSecucode,
         mergeCbList,
+        enrichCbItems,
         loadCbList: loadCbList2,
         toStockSymbol,
         calcVolatility,
@@ -1414,9 +1728,9 @@
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
     },
-    async cbList() {
+    async cbList(onProgress) {
       try {
-        return { ok: true, data: await loadCbList() };
+        return { ok: true, data: await loadCbList({ onProgress }) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
