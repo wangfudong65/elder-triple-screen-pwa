@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE = 'elder-ts-1.2.2-alerts1';
-const ASSET_VERSION = '1.2.2';
+const CACHE = 'elder-ts-1.2.3-alerts1';
+const ASSET_VERSION = '1.2.3';
 const asset = (p) => `${p}?v=${ASSET_VERSION}`;
 const PRECACHE = [
   './',

@@ -3,7 +3,7 @@
 // 双低可转债推荐 + 公司财报违约风险评级（全量加载）
 (() => {
   const $ = (id) => document.getElementById(id);
-  const CACHE_KEY = 'tts-cb-full-cache-v2';
+  const CACHE_KEY = 'tts-cb-filter-cache-v3';
   const CACHE_TTL = 6 * 3600 * 1000;
   const RATING_RANK = { AAA: 6, 'AA+': 5, AA: 4, 'AA-': 3, 'A+': 2, A: 1 };
   const DEFAULT_DIR = {
@@ -15,13 +15,18 @@
     volatility: 'asc',
     bondRating: 'desc',
     creditScore: 'desc',
+    stateOwned: 'desc',
   };
 
   const state = {
     items: [],
     updatedAt: null,
     remainingScaleDate: null,
+    totalAll: 0,
+    loadedFilters: null,
+    loadedSig: null,
     loading: false,
+    pendingReload: false,
     selected: null,
     sort: { key: 'doubleLow', dir: 'asc' },
     inited: false,
@@ -48,11 +53,29 @@
   };
 
   // ---------- 本地缓存 ----------
-  function loadCache() {
+  function filterSig(f) {
+    if (!f) return 'all';
+    return [Number(f.maxDl), Number(f.maxPrice), f.minRating || 'all', f.excludeNear ? 1 : 0].join('|');
+  }
+
+  function isSubsetFilters(newF, oldF) {
+    if (!oldF) return true;
+    const newRank = newF.minRating === 'all' ? -1 : RATING_RANK[newF.minRating] ?? -1;
+    const oldRank = oldF.minRating === 'all' ? -1 : RATING_RANK[oldF.minRating] ?? -1;
+    return (
+      newF.maxDl <= oldF.maxDl &&
+      newF.maxPrice <= oldF.maxPrice &&
+      newRank >= oldRank &&
+      (!oldF.excludeNear || newF.excludeNear)
+    );
+  }
+
+  function loadCache(expectedSig) {
     try {
       const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
       if (!raw || !Array.isArray(raw.items) || !raw.items.length) return null;
       if (Date.now() - Number(raw.ts || 0) > CACHE_TTL) return null;
+      if (filterSig(raw.filters) !== expectedSig) return null;
       return raw;
     } catch {
       return null;
@@ -66,11 +89,12 @@
     return (
       pct((x) => x.credit) >= 0.95 &&
       pct((x) => x.volatility != null) >= 0.9 &&
-      pct((x) => x.remainingScale != null) >= 0.9
+      pct((x) => x.remainingScale != null) >= 0.9 &&
+      pct((x) => x.stateOwned != null) >= 0.9
     );
   }
 
-  function saveCache(data) {
+  function saveCache(data, filters) {
     try {
       localStorage.setItem(
         CACHE_KEY,
@@ -78,18 +102,23 @@
           ts: Date.now(),
           updatedAt: data.updatedAt || null,
           remainingScaleDate: data.remainingScaleDate || null,
+          total: data.total || 0,
+          filters: data.filters || filters || null,
           items: data.items || [],
         })
       );
     } catch {
-      /* 超出存储配额时忽略，下次仍会从网络全量加载 */
+      /* 超出存储配额时忽略，下次仍会从网络按条件加载 */
     }
   }
 
-  function applyData(data) {
+  function applyData(data, filters) {
     state.items = Array.isArray(data?.items) ? data.items : [];
     state.updatedAt = data?.updatedAt || null;
     state.remainingScaleDate = data?.remainingScaleDate || null;
+    state.totalAll = Number(data?.total) || state.items.length;
+    state.loadedFilters = data?.filters || filters || null;
+    state.loadedSig = filterSig(state.loadedFilters);
     state.selected = null;
     const detail = $('cbDetail');
     if (detail) detail.classList.add('hidden');
@@ -111,7 +140,7 @@
     const detail = $('cbDetail');
     if (detail) detail.classList.add('hidden');
     const t = $('cbLoadingText');
-    if (t) t.textContent = text || '正在加载全部可转债指标…';
+    if (t) t.textContent = text || '正在按筛选条件加载可转债指标…';
     const bar = $('cbProgressBar');
     if (bar) bar.style.width = `${Math.max(0, Math.min(100, pct || 0))}%`;
     const retry = $('cbRetryBtn');
@@ -147,7 +176,7 @@
     const total = ratingsTotal + volsTotal;
     const done = ratingsDone + volsDone;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    showLoading(`正在加载全部指标：财报评级 ${ratingsDone}/${ratingsTotal} · 正股波动率 ${volsDone}/${volsTotal}`, pct);
+    showLoading(`正在按筛选条件加载指标：财报评级 ${ratingsDone}/${ratingsTotal} · 正股波动率 ${volsDone}/${volsTotal}`, pct);
   }
 
   // ---------- 筛选与排序 ----------
@@ -192,6 +221,8 @@
         return RATING_RANK[item.rating] ?? null;
       case 'creditScore':
         return item.credit ? item.credit.score : null;
+      case 'stateOwned':
+        return item.stateOwned == null ? null : item.stateOwned ? 1 : 0;
       default:
         return item.doubleLow;
     }
@@ -240,6 +271,16 @@
     return `<span class="${cls}">${fmtPct(item.ytm)}</span>`;
   }
 
+  function ownershipCellHtml(item) {
+    if (item.stateOwned == null) return '<span class="cb-muted">—</span>';
+    const title = [item.orgForm, item.controller ? `实控人：${item.controller}` : '', item.holder ? `控股股东：${item.holder}` : '']
+      .filter(Boolean)
+      .join(' · ');
+    return `<span class="cb-own ${item.stateOwned ? 'yes' : 'no'}" title="${escapeHtml(title)}">${
+      item.stateOwned ? '国资' : '非国资'
+    }</span>`;
+  }
+
   function rowHtml(item, index) {
     const ratingTag = item.rating
       ? `<span class="cb-bond-rating">${escapeHtml(item.rating)}</span>`
@@ -263,6 +304,7 @@
         <div>${escapeHtml(item.stockName || '—')}</div>
         <div class="cb-code">${escapeHtml(item.stockCode || '')}</div>
       </td>
+      <td class="cb-own-cell">${ownershipCellHtml(item)}</td>
       <td class="num cb-vol-cell">${volText}</td>
       <td>${ratingTag}</td>
       <td class="cb-credit-cell">${ratingCellHtml(item)}</td>
@@ -279,7 +321,7 @@
     const list = sortedFiltered();
     body.innerHTML = list.map((item, i) => rowHtml(item, i)).join('');
     const countEl = $('cbCount');
-    if (countEl) countEl.textContent = `符合条件 ${list.length} 只 / 共 ${state.items.length} 只`;
+    if (countEl) countEl.textContent = `符合条件 ${list.length} 只 / 已加载 ${state.items.length} 只`;
     const empty = $('cbEmpty');
     if (empty) empty.classList.toggle('hidden', list.length > 0);
     updateSortHeaders();
@@ -335,6 +377,10 @@
       ['到期收益率（YTM）', item.ytm == null ? '—' : fmtPct(item.ytm)],
       ['正股年化波动率', volText],
       ['剩余规模', item.remainingScale == null ? '—' : `${fmtNum(item.remainingScale, 2)} 亿元`],
+      ['大股东国资', item.stateOwned == null ? '—' : `${item.stateOwned ? '是' : '否'}${item.ownershipLabel ? `（${item.ownershipLabel}）` : ''}`],
+      ['企业性质', item.orgForm || '—'],
+      ['实际控制人', item.controller || '—'],
+      ['控股股东', item.holder || '—'],
       ['到期赎回价', item.redeemPercent != null ? `面值 ${fmtNum(item.redeemPercent, 0)}%` : '—'],
       ['资产负债率', fmtPct(f.debtRatio)],
       ['流动比率', fmtNum(f.currentRatio)],
@@ -409,39 +455,64 @@
   }
 
   // ---------- 加载 ----------
+  let filterTimer = null;
+
+  function loadedHint(time, cached) {
+    if (!state.items.length) {
+      return `当前筛选条件下没有可转债（全市场共 ${state.totalAll} 只），请放宽筛选条件。`;
+    }
+    return `已按筛选条件加载 ${state.items.length} 只可转债（全市场共 ${state.totalAll} 只），全部指标已加载完成${
+      time ? ` · 行情更新于 ${time}` : ''
+    }${cached ? '（本地缓存）' : ''}。`;
+  }
+
   async function loadList(force = false) {
-    if (state.loading) return;
+    if (state.loading) {
+      state.pendingReload = true;
+      return;
+    }
+    const f = filters();
+    const sig = filterSig(f);
     if (!force) {
-      const cached = loadCache();
+      const cached = loadCache(sig);
       if (cached) {
-        applyData(cached);
+        applyData(cached, f);
         const time = cached.updatedAt ? new Date(cached.updatedAt).toLocaleString('zh-CN') : '';
-        setHint(`共 ${state.items.length} 只可转债，全部指标已加载完成${time ? ` · 行情更新于 ${time}` : ''}（本地缓存）。`, 'ok');
+        setHint(loadedHint(time, true), 'ok');
         hideLoading();
         renderTable();
         return;
       }
     }
     state.loading = true;
-    setHint('正在加载全部指标（财报评级 + 正股波动率），首次加载需要一点时间。', 'loading');
-    showLoading('正在加载可转债行情…', 0);
+    setHint(
+      `正在按筛选条件加载指标（双低≤${f.maxDl}、价格≤${f.maxPrice}${
+        f.minRating !== 'all' ? `、评级≥${f.minRating}` : ''
+      }${f.excludeNear ? '、排除剩余不足0.5年' : ''}）…`,
+      'loading'
+    );
+    showLoading('正在按筛选条件加载可转债行情…', 0);
     try {
-      const res = await window.api.cbList((p) => updateProgress(p));
+      const res = await window.api.cbList((p) => updateProgress(p), f);
       if (!res || !res.ok) throw new Error((res && res.error) || '可转债数据获取失败');
-      applyData(res.data);
-      if (isCacheable(res.data)) {
-        saveCache(res.data);
+      applyData(res.data, f);
+      const cacheable = isCacheable(res.data);
+      if (cacheable) {
+        saveCache(res.data, f);
       } else {
         try { localStorage.removeItem(CACHE_KEY); } catch { /* ignore */ }
       }
       const time = state.updatedAt ? new Date(state.updatedAt).toLocaleString('zh-CN') : '';
-      const incomplete = !isCacheable(res.data);
-      setHint(
-        `共 ${state.items.length} 只可转债，全部指标已加载完成${time ? ` · 行情更新于 ${time}` : ''}${
-          incomplete ? '；部分指标获取失败，可点击“刷新行情”重试' : ''
-        }。`,
-        incomplete ? 'error' : 'ok'
-      );
+      if (!state.items.length) {
+        setHint(loadedHint(time, false), 'ok');
+      } else {
+        setHint(
+          `${loadedHint(time, false).replace(/。$/, '')}${
+            cacheable ? '' : '；部分指标获取失败，可点击“刷新行情”重试'
+          }。`,
+          cacheable ? 'ok' : 'error'
+        );
+      }
       hideLoading();
       renderTable();
     } catch (e) {
@@ -449,7 +520,29 @@
       showError((e && e.message) || '可转债数据获取失败，请检查网络后重试');
     } finally {
       state.loading = false;
+      if (state.pendingReload) {
+        state.pendingReload = false;
+        const nf = filters();
+        if (state.items.length && isSubsetFilters(nf, state.loadedFilters)) {
+          hideLoading();
+          renderTable();
+        } else {
+          loadList(false);
+        }
+      }
     }
+  }
+
+  function handleFilterChange() {
+    clearTimeout(filterTimer);
+    renderTable();
+    if (state.loading) {
+      state.pendingReload = true;
+      return;
+    }
+    const f = filters();
+    if (state.items.length && isSubsetFilters(f, state.loadedFilters)) return;
+    filterTimer = setTimeout(() => loadList(false), 350);
   }
 
   function openModal() {
@@ -460,8 +553,10 @@
     if (!state.inited) {
       state.inited = true;
     }
-    if (!state.items.length) loadList(false);
-    else {
+    const f = filters();
+    if (!state.items.length || !isSubsetFilters(f, state.loadedFilters)) {
+      loadList(false);
+    } else {
       hideLoading();
       renderTable();
     }
@@ -494,7 +589,7 @@
     });
     for (const id of ['cbMaxDl', 'cbMaxPrice', 'cbRatingFilter', 'cbExcludeNear']) {
       const el = $(id);
-      if (el) el.addEventListener('change', renderTable);
+      if (el) el.addEventListener('change', handleFilterChange);
     }
     const head = modal && modal.querySelector('thead');
     if (head) {

@@ -9,11 +9,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.2.2" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.2.2" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.2.2" />
+  <link rel="manifest" href="manifest.json?v=1.2.3" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.2.3" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.2.3" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.2.2" />
+  <link rel="stylesheet" href="styles.css?v=1.2.3" />
 </head>
 <body>
   <header class="topbar">
@@ -309,7 +309,7 @@
       <div id="cbHint" class="cb-hint">点击“双低可转债”加载最新行情与评级。</div>
       <div id="cbLoading" class="cb-loading hidden">
         <div class="spinner"></div>
-        <div id="cbLoadingText" class="cb-loading-text">正在加载全部可转债指标…</div>
+        <div id="cbLoadingText" class="cb-loading-text">正在按筛选条件加载可转债指标…</div>
         <div class="cb-progress"><i id="cbProgressBar"></i></div>
         <button id="cbRetryBtn" class="cb-mini hidden" type="button">重新加载</button>
       </div>
@@ -325,6 +325,7 @@
               <th class="num sortable" data-sort="ytm" title="按到期赎回价（含最后一期利息）估算，未考虑提前强赎/回售">到期收益率</th>
               <th class="num sortable" data-sort="remainingScale" title="最新剩余规模（亿元）">剩余规模</th>
               <th>正股</th>
+              <th class="sortable" data-sort="stateOwned" title="正股控股股东/实际控制人是否为国资（依据东财企业性质与实控人信息）">大股东国资</th>
               <th class="num sortable" data-sort="volatility" title="正股近60个交易日年化历史波动率">正股波动率</th>
               <th class="sortable" data-sort="bondRating">债券评级</th>
               <th class="sortable" data-sort="creditScore">财务评级（违约风险）</th>
@@ -336,15 +337,15 @@
         <div id="cbEmpty" class="cb-empty hidden">当前筛选条件下没有可转债，请放宽双低值或价格上限。</div>
       </div>
       <div id="cbDetail" class="cb-detail hidden"></div>
-      <div class="cb-foot">数据来源：东方财富公开接口（可转债行情、公司财报）、东方财富/腾讯/新浪行情（正股K线）。双低策略、到期收益率与财务评级仅供研究参考，不构成投资建议。</div>
+      <div class="cb-foot">数据来源：东方财富公开接口（可转债行情、公司财报、企业性质与股东信息）、东方财富/腾讯/新浪行情（正股K线）。双低策略、到期收益率与财务评级仅供研究参考，不构成投资建议。</div>
     </div>
   </div>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.2.2"></script>
-  <script src="api-web.js?v=1.2.2"></script>
-  <script src="alert-config.js?v=1.2.2"></script>
-  <script src="app.js?v=1.2.2"></script>
-  <script src="alerts.js?v=1.2.2"></script>
-  <script src="cb.js?v=1.2.2"></script>
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.2.3"></script>
+  <script src="api-web.js?v=1.2.3"></script>
+  <script src="alert-config.js?v=1.2.3"></script>
+  <script src="app.js?v=1.2.3"></script>
+  <script src="alerts.js?v=1.2.3"></script>
+  <script src="cb.js?v=1.2.3"></script>
 </body>
 </html>

@@ -684,6 +684,8 @@
         return items;
       }
       var FIN_MAIN_COLUMNS = "SECUCODE,REPORT_DATE,REPORT_TYPE,ZCFZL,ROEJQ,XSJLL,TOTALOPERATEREVE,PARENTNETPROFIT,TOTALOPERATEREVETZ,PARENTNETPROFITTZ,LD,SD,MGJYXJJE,EPSJB,NCO_NETPROFIT,INTEREST_COVERAGE_RATIO,INTEREST_DEBT_RATIO";
+      var ORG_COLUMNS = "SECUCODE,ORG_FORM,CONTROL_HOLDER,REAL_CONTROLER";
+      var CB_RATING_RANK = { AAA: 6, "AA+": 5, AA: 4, "AA-": 3, "A+": 2, A: 1 };
       var FIN_BALANCE_COLUMNS = "SECUCODE,REPORT_DATE,TOTAL_ASSETS,TOTAL_LIABILITIES,TOTAL_EQUITY,MONETARYFUNDS,SHORT_LOAN,NONCURRENT_LIAB_1YEAR,SHORT_BOND_PAYABLE,BOND_PAYABLE,LONG_LOAN,LEASE_LIAB,TOTAL_CURRENT_ASSETS,TOTAL_CURRENT_LIAB,INVENTORY";
       var FIN_INCOME_COLUMNS = "SECUCODE,REPORT_DATE,INDUSTRY_NAME,TOTAL_PROFIT,FINANCE_EXPENSE";
       var FIN_CASHFLOW_COLUMNS = "SECUCODE,REPORT_DATE,NETCASH_OPERATE";
@@ -712,6 +714,55 @@
         )}&pageNumber=1&pageSize=200&sortColumns=SECUCODE&sortTypes=1`;
         const j = await fetchJson(url, { timeout: 2e4 });
         return Array.isArray(j?.result?.data) ? j.result.data : [];
+      }
+      function filterCbItems(items, filters) {
+        if (!filters || typeof filters !== "object") return items;
+        const maxDl = num(filters.maxDl);
+        const maxPrice = num(filters.maxPrice);
+        const minRating = filters.minRating && filters.minRating !== "all" ? String(filters.minRating) : null;
+        const minRank = minRating ? CB_RATING_RANK[minRating] ?? -1 : -1;
+        const excludeNear = filters.excludeNear === true;
+        return items.filter((item) => {
+          if (maxDl != null && item.doubleLow != null && item.doubleLow > maxDl) return false;
+          if (maxPrice != null && item.price != null && item.price > maxPrice) return false;
+          if (excludeNear && item.remainingYears != null && item.remainingYears < 0.5) return false;
+          if (minRank >= 0) {
+            const rank = CB_RATING_RANK[item.rating];
+            if (rank == null || rank < minRank) return false;
+          }
+          return true;
+        });
+      }
+      function classifyOwnership({ orgForm, controller, holder } = {}) {
+        const form = String(orgForm || "").trim();
+        const ctrl = String(controller || "").trim();
+        const hold = String(holder || "").trim();
+        const text = `${form} ${ctrl} ${hold}`;
+        let stateOwned = false;
+        let label = form || "\u672A\u77E5";
+        if (/中央国有|中央国企|央企/.test(text)) {
+          stateOwned = true;
+          label = "\u592E\u4F01\u56FD\u8D44";
+        } else if (/地方国有|地方国企|省属|市属/.test(text)) {
+          stateOwned = true;
+          label = "\u5730\u65B9\u56FD\u8D44";
+        } else if (/国有|国资|政府|国资委|财政|事业单位|集体/.test(text)) {
+          stateOwned = true;
+          label = form || "\u56FD\u8D44";
+        } else if (/民营|民企|私营|个人|自然人|外资|外商|合资|公众|其他/.test(form)) {
+          stateOwned = false;
+          label = form;
+        } else if (/国资委|人民政府|财政局|国有资产|国资运营|国有资本/.test(ctrl + hold)) {
+          stateOwned = true;
+          label = "\u56FD\u8D44";
+        }
+        return {
+          stateOwned,
+          ownershipLabel: label,
+          orgForm: form || null,
+          controller: ctrl && ctrl !== "\u65E0" ? ctrl : null,
+          holder: hold && hold !== "\u65E0" ? hold : null
+        };
       }
       async function enrichCbItems(items, { nowMs = Date.now(), onProgress } = {}) {
         const uniqueStocks = [];
@@ -751,6 +802,7 @@
         const incomeMap = /* @__PURE__ */ new Map();
         const cashflowMap = /* @__PURE__ */ new Map();
         const remainMap = /* @__PURE__ */ new Map();
+        const orgMap = /* @__PURE__ */ new Map();
         const runFinancials = async () => {
           const batchSize = 40;
           const batches = [];
@@ -759,16 +811,18 @@
             const list = batch.map((c) => `"${c}"`).join(",");
             const secuFilter = `(SECUCODE in (${list}))`;
             const filter = `${secuFilter}(REPORT_DATE='${reportDate}')`;
-            const [mainRows, balRows, incRows, cfRows] = await Promise.all([
+            const [mainRows, balRows, incRows, cfRows, orgRows] = await Promise.all([
               fetchReportBatch("RPT_F10_FINANCE_MAINFINADATA", FIN_MAIN_COLUMNS, filter).catch(() => []),
               fetchReportBatch("RPT_F10_FINANCE_GBALANCE", FIN_BALANCE_COLUMNS, filter).catch(() => []),
               fetchReportBatch("RPT_DMSK_FN_INCOME", FIN_INCOME_COLUMNS, filter).catch(() => []),
-              fetchReportBatch("RPT_DMSK_FN_CASHFLOW", FIN_CASHFLOW_COLUMNS, filter).catch(() => [])
+              fetchReportBatch("RPT_DMSK_FN_CASHFLOW", FIN_CASHFLOW_COLUMNS, filter).catch(() => []),
+              fetchReportBatch("RPT_F10_ORG_BASICINFO", ORG_COLUMNS, secuFilter).catch(() => [])
             ]);
             for (const r of mainRows) if (r?.SECUCODE) mainMap.set(r.SECUCODE, r);
             for (const r of balRows) if (r?.SECUCODE) balanceMap.set(r.SECUCODE, r);
             for (const r of incRows) if (r?.SECUCODE) incomeMap.set(r.SECUCODE, r);
             for (const r of cfRows) if (r?.SECUCODE) cashflowMap.set(r.SECUCODE, r);
+            for (const r of orgRows) if (r?.SECUCODE) orgMap.set(r.SECUCODE, r);
           });
           const bondBatches = [];
           for (let i = 0; i < bondSecucodes.length; i += batchSize) {
@@ -806,14 +860,38 @@
             if (inc) incomeMap.set(sc, inc);
             if (cf) cashflowMap.set(sc, cf);
           });
+          const missingOrg = secucodes.filter((sc) => !orgMap.has(sc));
+          await mapLimit(missingOrg, 4, async (sc) => {
+            const org = await fetchOrgInfo(sc).catch(() => null);
+            if (org) orgMap.set(sc, org);
+          });
           for (const item of items) {
             const sc = item.stockCode && /^\d{6}$/.test(item.stockCode) ? toSecucode(item.stockCode) : null;
             const main = sc ? mainMap.get(sc) : null;
             const balance = sc ? balanceMap.get(sc) : null;
             const income = sc ? incomeMap.get(sc) : null;
             const cashflow = sc ? cashflowMap.get(sc) : null;
+            const org = sc ? orgMap.get(sc) : null;
             const bondSecu = bondSecuByCode.get(item.code);
             if (bondSecu && remainMap.has(bondSecu)) item.remainingScale = remainMap.get(bondSecu);
+            if (org) {
+              const ownership = classifyOwnership({
+                orgForm: org.ORG_FORM,
+                controller: org.REAL_CONTROLER,
+                holder: org.CONTROL_HOLDER
+              });
+              item.stateOwned = ownership.stateOwned;
+              item.ownershipLabel = ownership.ownershipLabel;
+              item.orgForm = ownership.orgForm;
+              item.controller = ownership.controller;
+              item.holder = ownership.holder;
+            } else {
+              item.stateOwned = null;
+              item.ownershipLabel = null;
+              item.orgForm = null;
+              item.controller = null;
+              item.holder = null;
+            }
             if (!main && !balance && !income && !cashflow) {
               item.credit = null;
             } else {
@@ -854,15 +932,18 @@
         };
         await Promise.all([runFinancials(), runVols()]);
       }
-      async function loadCbList2({ nowMs = Date.now(), full = true, onProgress } = {}) {
+      async function loadCbList2({ nowMs = Date.now(), full = true, onProgress, filters = null } = {}) {
         const rows = await fetchCbRows();
-        const items = mergeCbList(rows, nowMs);
-        if (!items.length) throw new Error("\u672A\u83B7\u53D6\u5230\u53EF\u8F6C\u503A\u884C\u60C5\u6570\u636E");
-        if (full) await enrichCbItems(items, { nowMs, onProgress });
+        const allItems = mergeCbList(rows, nowMs);
+        if (!allItems.length) throw new Error("\u672A\u83B7\u53D6\u5230\u53EF\u8F6C\u503A\u884C\u60C5\u6570\u636E");
+        const items = filters ? filterCbItems(allItems, filters) : allItems;
+        if (full && items.length) await enrichCbItems(items, { nowMs, onProgress });
         return {
           updatedAt: new Date(nowMs).toISOString(),
           remainingScaleDate: null,
-          total: items.length,
+          total: allItems.length,
+          matched: items.length,
+          filters: filters || null,
           items
         };
       }
@@ -1029,6 +1110,13 @@
       async function fetchLatestReport(reportName, secucode) {
         const filter = encodeURIComponent(`(SECUCODE="${secucode}")`);
         const url = `${DC_URL}?reportName=${reportName}&columns=ALL&filter=${filter}&pageNumber=1&pageSize=1&sortColumns=REPORT_DATE&sortTypes=-1`;
+        const j = await fetchJson(url, { timeout: 15e3 });
+        const rows = j?.result?.data;
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      }
+      async function fetchOrgInfo(secucode) {
+        const filter = encodeURIComponent(`(SECUCODE="${secucode}")`);
+        const url = `${DC_URL}?reportName=RPT_F10_ORG_BASICINFO&columns=${ORG_COLUMNS}&filter=${filter}&pageNumber=1&pageSize=1`;
         const j = await fetchJson(url, { timeout: 15e3 });
         const rows = j?.result?.data;
         return Array.isArray(rows) && rows.length ? rows[0] : null;
@@ -1436,6 +1524,8 @@
         fetchCbRows,
         toBondSecucode,
         mergeCbList,
+        filterCbItems,
+        classifyOwnership,
         enrichCbItems,
         loadCbList: loadCbList2,
         toStockSymbol,
@@ -1728,9 +1818,9 @@
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
     },
-    async cbList(onProgress) {
+    async cbList(onProgress, filters) {
       try {
-        return { ok: true, data: await loadCbList({ onProgress }) };
+        return { ok: true, data: await loadCbList({ onProgress, filters: filters || null }) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
