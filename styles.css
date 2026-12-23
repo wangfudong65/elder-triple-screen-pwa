@@ -1330,7 +1330,19 @@ body.cb-open { overflow: hidden; }
 .ai-foot { padding: 4px 12px 9px; font-size: 10.5px; color: var(--muted); background: #0f151f; }
 
 @media (max-width: 820px) {
-  .ai-panel { width: 100vw; }
+  .ai-panel {
+    width: 100vw;
+    padding-top: max(env(safe-area-inset-top), 10px);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .ai-head { padding: 10px 12px; }
+  .ai-head-actions .btn-ghost {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .ai-input-row { padding-bottom: 8px; }
+  .ai-foot { padding-bottom: calc(9px + env(safe-area-inset-bottom)); }
 }
 
 /* ---------- 底部追踪：先破后立 × 两融底部监测 ---------- */
