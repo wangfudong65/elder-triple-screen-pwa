@@ -3004,16 +3004,391 @@ ${conclusion}`,
     }
   });
 
+  // src/backend/market.js
+  var require_market = __commonJS({
+    "src/backend/market.js"(exports, module) {
+      "use strict";
+      var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+      function decodeEscaped(str) {
+        return String(str || "").replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+      }
+      function classifySymbol(symbol, code) {
+        const sym = String(symbol || "").toLowerCase();
+        const c = String(code || sym.replace(/^(sh|sz|hk)/, "")).trim();
+        if (sym.startsWith("hk") || /^\d{5}$/.test(c)) {
+          const code5 = c.padStart(5, "0");
+          return { code: code5, symbol: "hk" + code5, assetType: "stock", market: "\u6E2F\u80A1", quoteId: "116." + code5 };
+        }
+        const mkt = sym.slice(0, 2);
+        let isSh = mkt === "sh";
+        let isSz = mkt === "sz";
+        if (mkt !== "sh" && mkt !== "sz") {
+          if (/^(110|111|113|118|132|5)/.test(c)) isSh = true;
+          else if (/^(123|127|128|1[5-8])/.test(c)) isSz = true;
+          else if (/^(6|9)/.test(c)) isSh = true;
+          else if (/^(0|2|3)/.test(c)) isSz = true;
+        }
+        if (!isSh && !isSz) return null;
+        const prefix = isSh ? "sh" : "sz";
+        const secidPrefix = isSh ? "1." : "0.";
+        if (isSh && /^(110|111|113|118|132)/.test(c)) {
+          return { code: c, symbol: prefix + c, assetType: "bond", market: "\u6CAA\u8F6C\u503A", quoteId: secidPrefix + c };
+        }
+        if (isSz && /^(123|127|128)/.test(c)) {
+          return { code: c, symbol: prefix + c, assetType: "bond", market: "\u6DF1\u8F6C\u503A", quoteId: secidPrefix + c };
+        }
+        if (isSh && /^5/.test(c)) {
+          return { code: c, symbol: prefix + c, assetType: "etf", market: "\u6CAAETF", quoteId: secidPrefix + c };
+        }
+        if (isSz && /^1[5-8]/.test(c)) {
+          return { code: c, symbol: prefix + c, assetType: "etf", market: "\u6DF1ETF", quoteId: secidPrefix + c };
+        }
+        return {
+          code: c,
+          symbol: prefix + c,
+          assetType: "stock",
+          market: isSh ? "\u6CAAA" : "\u6DF1A",
+          quoteId: secidPrefix + c
+        };
+      }
+      function directCandidate2(query) {
+        const q = String(query || "").trim().toLowerCase();
+        if (!q) return null;
+        if (/^\d{6}$/.test(q)) {
+          return classifySymbol(null, q);
+        }
+        if (/^\d{5}$/.test(q)) {
+          return classifySymbol("hk" + q, q);
+        }
+        const m = /^(sh|sz|hk)(\d{5,6})$/.exec(q);
+        if (m) {
+          const code = m[1] === "hk" ? m[2].padStart(5, "0") : m[2];
+          return classifySymbol(m[1] + code, code);
+        }
+        return null;
+      }
+      function normalizeStockInput2(input) {
+        if (typeof input === "string") return null;
+        if (input && typeof input === "object" && typeof input.symbol === "string") {
+          if (!/^(sh|sz)\d{6}$/.test(input.symbol) && !/^hk\d{5}$/.test(input.symbol)) return null;
+          const base = classifySymbol(input.symbol, input.code) || {};
+          return { ...base, ...input, assetType: input.assetType || base.assetType, market: input.market || base.market };
+        }
+        return null;
+      }
+      function parseSmartbox2(value) {
+        const text = String(value || "");
+        if (!text || text === "N") return [];
+        const out = [];
+        for (const raw of text.split("^")) {
+          const f = raw.split("~");
+          if (f.length < 5) continue;
+          const [mkt, code, rawName, , type] = f;
+          const name = decodeEscaped(rawName);
+          let candidate = null;
+          if (type === "GP-A" && (mkt === "sh" || mkt === "sz")) {
+            candidate = classifySymbol(mkt + code, code);
+            if (candidate) candidate.assetType = "stock";
+          } else if (type === "ETF" && (mkt === "sh" || mkt === "sz")) {
+            candidate = classifySymbol(mkt + code, code);
+            if (candidate) candidate.assetType = "etf";
+          } else if (mkt === "hk" && type === "GP") {
+            candidate = classifySymbol("hk" + code.padStart(5, "0"), code);
+          } else {
+            continue;
+          }
+          if (!candidate) continue;
+          out.push({ ...candidate, name, quoteId: null });
+        }
+        return out;
+      }
+      function filterByAssetType2(list, assetType) {
+        const type = String(assetType || "all");
+        if (type === "all") return list;
+        return list.filter((c) => c && c.assetType === type);
+      }
+      function dedupeCandidates2(list) {
+        const seen = /* @__PURE__ */ new Set();
+        const out = [];
+        for (const c of list) {
+          if (!c || !c.symbol || seen.has(c.symbol)) continue;
+          seen.add(c.symbol);
+          out.push(c);
+        }
+        return out;
+      }
+      function toSecid(symbol) {
+        const sym = String(symbol || "").toLowerCase();
+        if (sym.startsWith("hk")) return "116." + sym.slice(2).padStart(5, "0");
+        if (sym.startsWith("sh")) return "1." + sym.slice(2);
+        if (sym.startsWith("sz")) return "0." + sym.slice(2);
+        return null;
+      }
+      function parseKlineRows(rows) {
+        const map = /* @__PURE__ */ new Map();
+        for (const row of rows || []) {
+          if (!Array.isArray(row) || row.length < 6) continue;
+          const t = String(row[0]);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) continue;
+          const o = Number(row[1]);
+          const c = Number(row[2]);
+          const h = Number(row[3]);
+          const l = Number(row[4]);
+          const v = Number(row[5]);
+          if (![o, c, h, l].every(Number.isFinite)) continue;
+          if (o <= 0 || c <= 0 || h <= 0 || l <= 0 || h < l) continue;
+          map.set(t, { t, o, h, l, c, v: Number.isFinite(v) ? v : 0 });
+        }
+        return Array.from(map.values()).sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
+      }
+      function parseEastmoneyKlines(klines) {
+        const rows = [];
+        for (const line of klines || []) {
+          const f = String(line).split(",");
+          if (f.length < 6) continue;
+          rows.push([f[0], f[1], f[2], f[3], f[4], f[5]]);
+        }
+        return parseKlineRows(rows);
+      }
+      function parseSinaKlines(list) {
+        const rows = [];
+        for (const item of list || []) {
+          if (!item || !item.day) continue;
+          rows.push([item.day, item.open, item.close, item.high, item.low, item.volume]);
+        }
+        return parseKlineRows(rows);
+      }
+      function resampleWeekly2(daily) {
+        const groups = /* @__PURE__ */ new Map();
+        for (const bar of daily || []) {
+          const d = /* @__PURE__ */ new Date(`${bar.t}T00:00:00Z`);
+          if (!Number.isFinite(d.getTime())) continue;
+          const day = d.getUTCDay() || 7;
+          const monday = new Date(d);
+          monday.setUTCDate(d.getUTCDate() - (day - 1));
+          const key = monday.toISOString().slice(0, 10);
+          let g = groups.get(key);
+          if (!g) {
+            g = { t: bar.t, o: bar.o, h: bar.h, l: bar.l, c: bar.c, v: bar.v || 0 };
+            groups.set(key, g);
+          } else {
+            g.t = bar.t;
+            g.h = Math.max(g.h, bar.h);
+            g.l = Math.min(g.l, bar.l);
+            g.c = bar.c;
+            g.v += bar.v || 0;
+          }
+        }
+        return Array.from(groups.values()).sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
+      }
+      async function fetchKline2(symbol, period, count, { fetchText, browser = false } = {}) {
+        if (typeof fetchText !== "function") throw new Error("\u7F3A\u5C11 fetchText");
+        const errors = [];
+        const tencentUrls = [
+          `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},${period},,,${count},qfq`,
+          `https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=${symbol},${period},,,${count}`
+        ];
+        for (const url of tencentUrls) {
+          try {
+            const text = await fetchText(url, { timeout: 1e4, referer: "https://gu.qq.com/" });
+            const json = JSON.parse(text);
+            const node = json?.data?.[symbol];
+            if (!node) throw new Error("\u65E0\u8282\u70B9\u6570\u636E");
+            const rows = node["qfq" + period] || node[period] || node["qfq_" + period] || node.kline || [];
+            const bars = parseKlineRows(rows);
+            if (bars.length) return bars.slice(-count);
+            throw new Error("K \u7EBF\u4E3A\u7A7A");
+          } catch (e) {
+            errors.push(`\u817E\u8BAF:${e.message || e}`);
+          }
+        }
+        try {
+          const secid = toSecid(symbol);
+          if (!secid) throw new Error("\u65E0 secid");
+          const klt = period === "week" ? 102 : 101;
+          const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=${klt}&fqt=1&end=20500101&lmt=${count}`;
+          const text = await fetchText(url, { timeout: 9e3, referer: "https://quote.eastmoney.com/" });
+          const json = JSON.parse(text);
+          const bars = parseEastmoneyKlines(json?.data?.klines);
+          if (bars.length) return bars.slice(-count);
+          throw new Error("K \u7EBF\u4E3A\u7A7A");
+        } catch (e) {
+          errors.push(`\u4E1C\u8D22:${e.message || e}`);
+        }
+        if (!browser && !String(symbol).startsWith("hk")) {
+          try {
+            const want = period === "week" ? Math.max(count * 5, 800) : count;
+            const url = `https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=${symbol}&scale=240&ma=no&datalen=${want}`;
+            const text = await fetchText(url, { timeout: 9e3, referer: "https://finance.sina.com.cn/" });
+            const bars = parseSinaKlines(JSON.parse(text));
+            if (bars.length) {
+              const out = period === "week" ? resampleWeekly2(bars) : bars;
+              return out.slice(-count);
+            }
+            throw new Error("K \u7EBF\u4E3A\u7A7A");
+          } catch (e) {
+            errors.push(`\u65B0\u6D6A:${e.message || e}`);
+          }
+        }
+        throw new Error(`\u884C\u60C5\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF08${errors.join("\uFF1B")}\uFF09`);
+      }
+      function parseTencentQuote(text, symbol) {
+        const m = new RegExp(`v_${symbol}="([^"]*)"`).exec(String(text || ""));
+        if (!m) return null;
+        const f = m[1].split("~");
+        if (f.length < 35) return null;
+        const num = (x) => {
+          const n = parseFloat(x);
+          return Number.isFinite(n) ? n : null;
+        };
+        return {
+          name: f[1] || null,
+          code: f[2] || null,
+          price: num(f[3]),
+          prevClose: num(f[4]),
+          open: num(f[5]),
+          time: f[30] || null,
+          change: num(f[31]),
+          changePct: num(f[32]),
+          high: num(f[33]),
+          low: num(f[34])
+        };
+      }
+      async function fetchQuote2(symbol, { fetchText } = {}) {
+        if (typeof fetchText !== "function") throw new Error("\u7F3A\u5C11 fetchText");
+        const errors = [];
+        try {
+          const text = await fetchText(`https://qt.gtimg.cn/q=${symbol}`, {
+            encoding: "gbk",
+            timeout: 8e3,
+            referer: "https://gu.qq.com/"
+          });
+          const q = parseTencentQuote(text, symbol);
+          if (q && q.price != null) return q;
+          throw new Error("\u65E0\u6709\u6548\u62A5\u4EF7");
+        } catch (e) {
+          errors.push(`\u817E\u8BAF:${e.message || e}`);
+        }
+        try {
+          const secid = toSecid(symbol);
+          if (!secid) throw new Error("\u65E0 secid");
+          const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${secid}&fltt=2&invt=2&fields=f43,f44,f45,f46,f57,f58,f60,f86,f169,f170`;
+          const text = await fetchText(url, { timeout: 8e3, referer: "https://quote.eastmoney.com/" });
+          const d = JSON.parse(text)?.data;
+          if (!d) throw new Error("\u65E0\u6570\u636E");
+          const num = (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const price = num(d.f43);
+          if (price == null || price <= 0) throw new Error("\u65E0\u6709\u6548\u4EF7\u683C");
+          const ts = num(d.f86);
+          const time = ts ? new Date(ts * 1e3).toISOString().slice(0, 19).replace("T", " ") : null;
+          return {
+            name: d.f58 || null,
+            code: d.f57 || null,
+            price,
+            prevClose: num(d.f60),
+            open: num(d.f46),
+            time,
+            change: num(d.f169),
+            changePct: num(d.f170),
+            high: num(d.f44),
+            low: num(d.f45)
+          };
+        } catch (e) {
+          errors.push(`\u4E1C\u8D22:${e.message || e}`);
+        }
+        throw new Error(`\u62A5\u4EF7\u83B7\u53D6\u5931\u8D25\uFF08${errors.join("\uFF1B")}\uFF09`);
+      }
+      var bondCache = { ts: 0, items: [] };
+      async function fetchConvertibleBondList(fetchText, { force = false } = {}) {
+        if (!force && bondCache.items.length && Date.now() - bondCache.ts < 5 * 60 * 1e3) {
+          return bondCache.items;
+        }
+        const base = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+        const pages = [1, 2, 3, 4];
+        const results = await Promise.allSettled(
+          pages.map(async (page) => {
+            const url = `${base}?page=${page}&num=80&sort=symbol&asc=1&node=hskzz_z&symbol=&_s_r_a=page&_=${Date.now()}`;
+            const text = await fetchText(url, { timeout: 1e4, referer: "https://finance.sina.com.cn/" });
+            return JSON.parse(text);
+          })
+        );
+        const items = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const res of results) {
+          if (res.status !== "fulfilled" || !Array.isArray(res.value)) continue;
+          for (const row of res.value) {
+            const sym = String(row.symbol || "").toLowerCase();
+            if (!/^(sh|sz)\d{6}$/.test(sym)) continue;
+            if (seen.has(sym)) continue;
+            seen.add(sym);
+            const code = String(row.code || sym.slice(2));
+            const c = classifySymbol(sym, code);
+            if (!c || c.assetType !== "bond") continue;
+            items.push({
+              ...c,
+              name: String(row.name || code),
+              quoteId: null,
+              price: Number(row.trade) || null,
+              changePct: Number(row.changepercent) || null
+            });
+          }
+        }
+        if (!items.length) {
+          const firstErr = results.find((r) => r.status === "rejected");
+          if (bondCache.items.length) return bondCache.items;
+          throw firstErr?.reason || new Error("\u53EF\u8F6C\u503A\u5217\u8868\u4E3A\u7A7A");
+        }
+        bondCache = { ts: Date.now(), items };
+        return items;
+      }
+      async function searchConvertibleBonds2(query, fetchText) {
+        const q = String(query || "").trim().toLowerCase();
+        if (!q) return [];
+        const list = await fetchConvertibleBondList(fetchText);
+        return list.filter((b) => b.code.includes(q) || b.name.toLowerCase().includes(q)).slice(0, 10);
+      }
+      module.exports = {
+        UA,
+        decodeEscaped,
+        classifySymbol,
+        directCandidate: directCandidate2,
+        normalizeStockInput: normalizeStockInput2,
+        parseSmartbox: parseSmartbox2,
+        filterByAssetType: filterByAssetType2,
+        dedupeCandidates: dedupeCandidates2,
+        toSecid,
+        parseKlineRows,
+        parseEastmoneyKlines,
+        parseSinaKlines,
+        resampleWeekly: resampleWeekly2,
+        fetchKline: fetchKline2,
+        fetchQuote: fetchQuote2,
+        parseTencentQuote,
+        fetchConvertibleBondList,
+        searchConvertibleBonds: searchConvertibleBonds2
+      };
+    }
+  });
+
   // src/web/api-web.js
   var { analyze } = require_strategy();
   var { loadCbList, loadCbRating, loadCbVolatility } = require_convertible();
   var { chatWithAgent } = require_ai();
   var { loadBottomData } = require_bottom();
-  var KLINE_HOST = "https://web.ifzq.gtimg.cn";
-  var QUOTE_HOST = "https://qt.gtimg.cn";
-  function decodeEscaped(str) {
-    return String(str || "").replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
-  }
+  var {
+    directCandidate,
+    normalizeStockInput,
+    parseSmartbox,
+    filterByAssetType,
+    dedupeCandidates,
+    fetchKline: fetchKlineMulti,
+    fetchQuote: fetchQuoteMulti,
+    searchConvertibleBonds,
+    resampleWeekly
+  } = require_market();
   async function fetchWithTimeout(url, { timeout = 12e3, encoding = "utf-8" } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
@@ -3032,50 +3407,8 @@ ${conclusion}`,
       clearTimeout(timer);
     }
   }
-  function directCandidate(query) {
-    const q = String(query || "").trim().toLowerCase();
-    if (/^\d{6}$/.test(q)) {
-      if (/^(6|9)/.test(q)) return { code: q, name: q, symbol: "sh" + q, market: "\u6CAAA", quoteId: "1." + q };
-      if (/^(0|2|3)/.test(q)) return { code: q, name: q, symbol: "sz" + q, market: "\u6DF1A", quoteId: "0." + q };
-    }
-    if (/^\d{5}$/.test(q)) {
-      return { code: q, name: q, symbol: "hk" + q, market: "\u6E2F\u80A1", quoteId: "116." + q };
-    }
-    const m = /^(sh|sz|hk)(\d{5,6})$/.exec(q);
-    if (m) {
-      const sym = m[1] + m[2];
-      const market = m[1] === "sh" ? "\u6CAAA" : m[1] === "sz" ? "\u6DF1A" : "\u6E2F\u80A1";
-      const code = m[1] === "hk" ? m[2].padStart(5, "0") : m[2];
-      return { code, name: code, symbol: sym, market, quoteId: null };
-    }
-    return null;
-  }
-  function parseSmartbox(value) {
-    const text = String(value || "");
-    if (!text || text === "N") return [];
-    const out = [];
-    for (const raw of text.split("^")) {
-      const f = raw.split("~");
-      if (f.length < 5) continue;
-      const [mkt, code, rawName, , type] = f;
-      const name = decodeEscaped(rawName);
-      let symbol = null;
-      let market = null;
-      if (mkt === "sh" && type === "GP-A") {
-        symbol = "sh" + code;
-        market = "\u6CAAA";
-      } else if (mkt === "sz" && type === "GP-A") {
-        symbol = "sz" + code;
-        market = "\u6DF1A";
-      } else if (mkt === "hk" && type === "GP") {
-        symbol = "hk" + code.padStart(5, "0");
-        market = "\u6E2F\u80A1";
-      } else {
-        continue;
-      }
-      out.push({ code, name, symbol, market, quoteId: null });
-    }
-    return out;
+  function browserFetchText(url, opts = {}) {
+    return fetchWithTimeout(url, opts);
   }
   function searchTencentJsonp(query) {
     return new Promise((resolve, reject) => {
@@ -3113,100 +3446,66 @@ ${conclusion}`,
       document.head.appendChild(script);
     });
   }
-  function dedupe(list) {
-    const seen = /* @__PURE__ */ new Set();
-    const out = [];
-    for (const c of list) {
-      if (!c || !c.symbol || seen.has(c.symbol)) continue;
-      seen.add(c.symbol);
-      out.push(c);
-    }
-    return out;
+  function typeName(assetType) {
+    if (assetType === "etf") return "ETF";
+    if (assetType === "bond") return "\u53EF\u8F6C\u503A";
+    if (assetType === "stock") return "\u80A1\u7968";
+    return "\u80A1\u7968 / ETF / \u53EF\u8F6C\u503A";
   }
-  async function resolveStock(query) {
+  async function resolveStock(query, opts = {}) {
     const q = String(query || "").trim();
-    if (!q) throw new Error("\u8BF7\u8F93\u5165\u80A1\u7968\u4EE3\u7801\u6216\u540D\u79F0");
+    if (!q) throw new Error("\u8BF7\u8F93\u5165\u4EE3\u7801\u6216\u540D\u79F0");
+    const assetType = ["all", "stock", "etf", "bond"].includes(opts.assetType) ? opts.assetType : "all";
     const direct = directCandidate(q);
+    const directOk = direct && (assetType === "all" || direct.assetType === assetType);
     let candidates = [];
     let searchError = null;
     let anySuccess = false;
-    try {
-      candidates = await searchTencentJsonp(q);
-      anySuccess = true;
-    } catch (e) {
-      searchError = e;
+    const tasks = [];
+    if (assetType !== "bond") {
+      tasks.push(
+        searchTencentJsonp(q).then((list) => {
+          anySuccess = true;
+          return filterByAssetType(list, assetType);
+        }).catch((e) => {
+          searchError = e;
+          return [];
+        })
+      );
     }
-    if (direct) {
+    const wantsBond = assetType === "bond" || assetType === "all" && (!direct || direct.assetType === "bond");
+    if (wantsBond) {
+      tasks.push(
+        searchConvertibleBonds(q, browserFetchText).then((list) => {
+          anySuccess = true;
+          return list;
+        }).catch((e) => {
+          if (!searchError) searchError = e;
+          return [];
+        })
+      );
+    }
+    const settled = await Promise.all(tasks);
+    candidates = dedupeCandidates(settled.flat());
+    if (directOk) {
       const named = candidates.find((c) => c.symbol === direct.symbol);
-      candidates = dedupe([
+      candidates = dedupeCandidates([
         named ? { ...direct, name: named.name, quoteId: named.quoteId || direct.quoteId } : direct,
         ...candidates
       ]);
     }
-    candidates = dedupe(candidates);
+    candidates = dedupeCandidates(candidates);
     if (!candidates.length) {
-      if (!anySuccess && searchError) throw new Error("\u80A1\u7968\u641C\u7D22\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5");
-      throw new Error("\u672A\u627E\u5230\u5339\u914D\u7684\u80A1\u7968\uFF08\u76EE\u524D\u652F\u6301\u6CAA\u6DF1 A \u80A1\u4E0E\u6E2F\u80A1\uFF09");
+      if (!anySuccess && searchError) throw new Error("\u641C\u7D22\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5");
+      throw new Error(`\u672A\u627E\u5230\u5339\u914D\u7684${typeName(assetType)}`);
     }
     return candidates.slice(0, 8);
   }
-  function parseKlineRows(rows) {
-    const map = /* @__PURE__ */ new Map();
-    for (const row of rows || []) {
-      if (!Array.isArray(row) || row.length < 6) continue;
-      const t = String(row[0]);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) continue;
-      const o = Number(row[1]);
-      const c = Number(row[2]);
-      const h = Number(row[3]);
-      const l = Number(row[4]);
-      const v = Number(row[5]);
-      if (![o, c, h, l].every(Number.isFinite)) continue;
-      if (o <= 0 || c <= 0 || h <= 0 || l <= 0 || h < l) continue;
-      map.set(t, { t, o, h, l, c, v: Number.isFinite(v) ? v : 0 });
-    }
-    return Array.from(map.values()).sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
-  }
   async function fetchKline(symbol, period, count) {
-    const url = `${KLINE_HOST}/appstock/app/fqkline/get?param=${symbol},${period},,,${count},qfq`;
-    const json = JSON.parse(await fetchWithTimeout(url, { timeout: 15e3 }));
-    const node = json?.data?.[symbol];
-    if (!node) throw new Error("\u672A\u83B7\u53D6\u5230 K \u7EBF\u6570\u636E");
-    const rows = node["qfq" + period] || node[period] || [];
-    const bars = parseKlineRows(rows);
-    if (!bars.length) throw new Error("\u672A\u83B7\u53D6\u5230\u6709\u6548\u7684 K \u7EBF\u6570\u636E");
-    return bars;
+    return fetchKlineMulti(symbol, period, count, { fetchText: browserFetchText, browser: true });
   }
   async function fetchQuote(symbol) {
-    const text = await fetchWithTimeout(`${QUOTE_HOST}/q=${symbol}`, { encoding: "gbk", timeout: 8e3 });
-    const m = new RegExp(`v_${symbol}="([^"]*)"`).exec(text);
-    if (!m) return null;
-    const f = m[1].split("~");
-    if (f.length < 35) return null;
-    const num = (x) => {
-      const n = parseFloat(x);
-      return Number.isFinite(n) ? n : null;
-    };
-    return {
-      name: f[1] || null,
-      code: f[2] || null,
-      price: num(f[3]),
-      prevClose: num(f[4]),
-      open: num(f[5]),
-      time: f[30] || null,
-      change: num(f[31]),
-      changePct: num(f[32]),
-      high: num(f[33]),
-      low: num(f[34])
-    };
-  }
-  function normalizeStockInput(input) {
-    if (typeof input === "string") return null;
-    if (input && typeof input === "object" && typeof input.symbol === "string") {
-      if (!/^(sh|sz)\d{6}$/.test(input.symbol) && !/^hk\d{5}$/.test(input.symbol)) return null;
-      return input;
-    }
-    return null;
+    return fetchQuoteMulti(symbol, { fetchText: browserFetchText });
   }
   async function loadStock(input, userParams = {}) {
     let candidate = normalizeStockInput(input);
@@ -3216,26 +3515,30 @@ ${conclusion}`,
       candidate = list[0];
     }
     let daily;
-    let weekly;
-    let quote = null;
     try {
-      [daily, weekly] = await Promise.all([
-        fetchKline(candidate.symbol, "day", 800),
-        fetchKline(candidate.symbol, "week", 600)
-      ]);
+      daily = await fetchKline(candidate.symbol, "day", 800);
     } catch (e) {
-      throw new Error("\u884C\u60C5\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5");
+      throw new Error(e && e.message ? e.message : "\u884C\u60C5\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5");
     }
+    if (daily.length < 60) throw new Error("\u8BE5\u6807\u7684\u884C\u60C5\u6570\u636E\u4E0D\u8DB3\uFF08\u81F3\u5C11 60 \u4E2A\u4EA4\u6613\u65E5\uFF09\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u4E09\u91CD\u8FC7\u6EE4\u7F51\u6307\u6807");
+    let weekly = [];
+    try {
+      weekly = await fetchKline(candidate.symbol, "week", 600);
+    } catch {
+      weekly = [];
+    }
+    const lastDailyDate = daily[daily.length - 1].t;
+    let weeklyTrimmed = weekly.filter((b) => b.t <= lastDailyDate);
+    if (weeklyTrimmed.length < 26) {
+      weeklyTrimmed = resampleWeekly(daily).filter((b) => b.t <= lastDailyDate);
+    }
+    if (!weeklyTrimmed.length) throw new Error("\u8BE5\u6807\u7684\u5468\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u7B2C\u4E00\u5C4F\u8D8B\u52BF");
+    let quote = null;
     try {
       quote = await fetchQuote(candidate.symbol);
     } catch {
       quote = null;
     }
-    if (daily.length < 60) throw new Error("\u8BE5\u80A1\u7968\u884C\u60C5\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u4E09\u91CD\u8FC7\u6EE4\u7F51\u6307\u6807");
-    if (!weekly.length) throw new Error("\u8BE5\u80A1\u7968\u5468\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u7B2C\u4E00\u5C4F\u8D8B\u52BF");
-    const lastDailyDate = daily[daily.length - 1].t;
-    const weeklyTrimmed = weekly.filter((b) => b.t <= lastDailyDate);
-    if (!weeklyTrimmed.length) throw new Error("\u8BE5\u80A1\u7968\u5468\u7EBF\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u8BA1\u7B97\u7B2C\u4E00\u5C4F\u8D8B\u52BF");
     const analysis = analyze(daily, weeklyTrimmed, userParams);
     const name = candidate.name && candidate.name !== candidate.code ? candidate.name : quote && quote.name || candidate.code;
     const last = daily[daily.length - 1];
@@ -3248,7 +3551,8 @@ ${conclusion}`,
         code: candidate.code,
         name,
         symbol: candidate.symbol,
-        market: candidate.market
+        market: candidate.market,
+        assetType: candidate.assetType || "stock"
       },
       quote: {
         price,
@@ -3266,9 +3570,9 @@ ${conclusion}`,
     };
   }
   window.api = {
-    async search(q) {
+    async search(q, assetType) {
       try {
-        return { ok: true, data: await resolveStock(q) };
+        return { ok: true, data: await resolveStock(q, { assetType }) };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }

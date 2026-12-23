@@ -62,6 +62,7 @@
     retry: null,
     settings: null,
     currentInput: null,
+    assetType: 'all',
   };
 
   // ---------- 工具函数 ----------
@@ -967,7 +968,7 @@
     state.suggestQuery = query;
     state.activeSuggestion = -1;
     if (!list.length) {
-      box.innerHTML = `<div class="suggestion-empty">${escapeHtml(errorMsg || '未找到匹配的股票（支持沪深 A 股与港股）')}</div>`;
+      box.innerHTML = `<div class="suggestion-empty">${escapeHtml(errorMsg || '未找到匹配的标的（支持股票、ETF、可转债）')}</div>`;
       box.classList.remove('hidden');
       return;
     }
@@ -1003,7 +1004,7 @@
     }
     suggestTimer = setTimeout(async () => {
       const seq = ++state.suggestSeq;
-      const res = await window.api.search(q);
+      const res = await window.api.search(q, state.assetType);
       if (seq !== state.suggestSeq) return;
       if (document.activeElement !== $('searchInput')) return;
       if (res && res.ok) renderSuggestions(res.data, q, null);
@@ -1042,7 +1043,7 @@
     }
     hideSuggestions();
     setSearchBusy(true);
-    const res = await window.api.search(q);
+    const res = await window.api.search(q, state.assetType);
     setSearchBusy(false);
     if (!res || !res.ok) {
       state.retry = () => doSearch(q);
@@ -1050,7 +1051,7 @@
       return;
     }
     if (!res.data.length) {
-      renderSuggestions([], q, '未找到匹配的股票（支持沪深 A 股与港股）');
+      renderSuggestions([], q, '未找到匹配的标的（支持股票、ETF、可转债）');
       return;
     }
     loadStock(res.data[0]);
@@ -1177,9 +1178,23 @@
 
     document.querySelectorAll('.chip').forEach((chip) => {
       chip.addEventListener('click', () => {
+        const sel = $('assetType');
+        if (sel) sel.value = 'all';
+        state.assetType = 'all';
         doSearch(chip.dataset.code);
       });
     });
+    const assetSel = $('assetType');
+    if (assetSel) {
+      assetSel.addEventListener('change', () => {
+        state.assetType = assetSel.value || 'all';
+        hideSuggestions();
+        if ($('searchInput').value.trim()) {
+          $('searchInput').focus();
+          onInputChange();
+        }
+      });
+    }
 
     document.querySelectorAll('#viewSwitch button').forEach((btn) => {
       btn.addEventListener('click', () => {

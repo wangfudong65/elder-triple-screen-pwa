@@ -2,18 +2,18 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn https://quotes.sina.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://datacenter-web.eastmoney.com https://push2his.eastmoney.com https://api.deepseek.com https://www.bing.com https://api.allorigins.win https://corsproxy.io https://api.codetabs.com https://np-anotice-stock.eastmoney.com https://np-listapi.eastmoney.com https://danjuanfunds.com https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://smartbox.gtimg.cn https://quotes.sina.cn; connect-src 'self' https://web.ifzq.gtimg.cn https://qt.gtimg.cn https://datacenter-web.eastmoney.com https://push2his.eastmoney.com https://push2.eastmoney.com https://vip.stock.finance.sina.com.cn https://api.deepseek.com https://www.bing.com https://api.allorigins.win https://corsproxy.io https://api.codetabs.com https://np-anotice-stock.eastmoney.com https://np-listapi.eastmoney.com https://danjuanfunds.com https://elder-ts-alerts-api.pages.dev; style-src 'self' 'unsafe-inline'; img-src 'self' data:; worker-src 'self';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#0e131c" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.4.0" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.4.0" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.4.0" />
+  <link rel="manifest" href="manifest.json?v=1.5.0" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.5.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.5.0" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.4.0" />
+  <link rel="stylesheet" href="styles.css?v=1.5.0" />
 </head>
 <body>
   <header class="topbar">
@@ -43,7 +43,13 @@
           <line x1="12.8" y1="12.8" x2="17" y2="17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
         </svg>
         <input id="searchInput" type="text" autocomplete="off" spellcheck="false"
-               placeholder="输入股票代码或名称：600519 / 贵州茅台 / 00700" />
+               placeholder="代码或名称：600519 / 510300 / 110081 / 茅台" />
+        <select id="assetType" class="asset-select" aria-label="资产类型">
+          <option value="all">全部</option>
+          <option value="stock">股票</option>
+          <option value="etf">ETF</option>
+          <option value="bond">可转债</option>
+        </select>
         <button id="searchBtn" class="btn-primary">查询</button>
       </div>
       <div id="suggestions" class="suggestions hidden"></div>
@@ -57,8 +63,8 @@
       <span class="quick-label">热门</span>
       <button class="chip" data-code="600519">贵州茅台</button>
       <button class="chip" data-code="300750">宁德时代</button>
-      <button class="chip" data-code="600036">招商银行</button>
-      <button class="chip" data-code="00700">腾讯控股</button>
+      <button class="chip" data-code="510300">沪深300ETF</button>
+      <button class="chip" data-code="110081">闻泰转债</button>
     </div>
   </header>
 
@@ -409,13 +415,13 @@
     <div class="ai-foot">AI 回答仅供参考，不构成投资建议；行情与新闻请以交易所及公司公告为准。</div>
   </aside>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.4.0"></script>
-  <script src="api-web.js?v=1.4.0"></script>
-  <script src="alert-config.js?v=1.4.0"></script>
-  <script src="app.js?v=1.4.0"></script>
-  <script src="alerts.js?v=1.4.0"></script>
-  <script src="cb.js?v=1.4.0"></script>
-  <script src="ai.js?v=1.4.0"></script>
-  <script src="bottom.js?v=1.4.0"></script>
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.5.0"></script>
+  <script src="api-web.js?v=1.5.0"></script>
+  <script src="alert-config.js?v=1.5.0"></script>
+  <script src="app.js?v=1.5.0"></script>
+  <script src="alerts.js?v=1.5.0"></script>
+  <script src="cb.js?v=1.5.0"></script>
+  <script src="ai.js?v=1.5.0"></script>
+  <script src="bottom.js?v=1.5.0"></script>
 </body>
 </html>
