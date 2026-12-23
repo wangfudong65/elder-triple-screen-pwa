@@ -278,6 +278,11 @@
       if (ev.key === 'Escape' && state.open) closeModal();
     });
     window.addEventListener('authchange', () => {
+      state.entries = [];
+      state.formOpen = false;
+      state.editingId = null;
+      state.message = '';
+      state.error = '';
       if (!state.open) return;
       if (auth().getUser()) load();
       else render();
