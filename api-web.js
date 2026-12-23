@@ -2147,13 +2147,26 @@
           clearTimeout(timer);
         }
       }
+      async function fetchJsonRetry(url, opts = {}, retries = 1) {
+        let lastErr = null;
+        for (let i = 0; i <= retries; i++) {
+          try {
+            return await fetchJson(url, opts);
+          } catch (e) {
+            lastErr = e;
+            if (i < retries) await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+          }
+        }
+        throw lastErr;
+      }
       async function fetchMarginHistory() {
         const pages = [1, 2];
         const results = await Promise.allSettled(
           pages.map(
-            (page) => fetchJson(
+            (page) => fetchJsonRetry(
               `${EM_DATA}?reportName=RPTA_WEB_MARGIN_DAILYTRADE&columns=ALL&pageNumber=${page}&pageSize=500&sortColumns=STATISTICS_DATE&sortTypes=-1`,
-              { timeout: 15e3 }
+              { timeout: 12e3 },
+              1
             )
           )
         );
@@ -2192,31 +2205,78 @@
         return Array.from(map.values()).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
       }
       async function fetchIndexHistory() {
-        const json = await fetchJson(TX_INDEX_URL, { timeout: 15e3, headers: { Referer: "https://gu.qq.com/" } });
-        const node = json?.data?.sh000001;
-        if (!node) throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u4E3A\u7A7A");
-        const raw = node.qfqday || node.day || node.qfq_kline || node.kline || [];
-        const rows = [];
-        for (const row of raw) {
-          if (!Array.isArray(row) || row.length < 6) continue;
-          const date = String(row[0]);
-          if (!isValidDate(date)) continue;
-          const open = num(row[1]);
-          const close = num(row[2]);
-          const high = num(row[3]);
-          const low = num(row[4]);
-          const volume = num(row[5]);
-          if (close == null) continue;
-          rows.push({ date, open, close, high, low, volume });
+        const errors = [];
+        const normalizeRows = (rows) => {
+          rows.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+          if (!rows.length) throw new Error("\u884C\u60C5\u4E3A\u7A7A");
+          return rows;
+        };
+        try {
+          const json = await fetchJsonRetry(TX_INDEX_URL, { timeout: 12e3, headers: { Referer: "https://gu.qq.com/" } }, 1);
+          const node = json?.data?.sh000001;
+          if (!node) throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u4E3A\u7A7A");
+          const raw = node.qfqday || node.day || node.qfq_kline || node.kline || [];
+          const rows = [];
+          for (const row of raw) {
+            if (!Array.isArray(row) || row.length < 6) continue;
+            const date = String(row[0]);
+            if (!isValidDate(date)) continue;
+            const close = num(row[2]);
+            if (close == null) continue;
+            rows.push({ date, open: num(row[1]), close, high: num(row[3]), low: num(row[4]), volume: num(row[5]) });
+          }
+          if (rows.length) return normalizeRows(rows);
+          throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u89E3\u6790\u5931\u8D25");
+        } catch (e) {
+          errors.push(`\u817E\u8BAF:${e.message || e}`);
         }
-        rows.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
-        if (!rows.length) throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u89E3\u6790\u5931\u8D25");
-        return rows;
+        try {
+          const json = await fetchJsonRetry(
+            `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.000001&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=1&end=20500101&lmt=900`,
+            { timeout: 1e4, headers: { Referer: "https://quote.eastmoney.com/" } },
+            1
+          );
+          const rows = [];
+          for (const line of json?.data?.klines || []) {
+            const f = String(line).split(",");
+            if (f.length < 6) continue;
+            const date = f[0];
+            const close = num(f[2]);
+            if (!isValidDate(date) || close == null) continue;
+            rows.push({ date, open: num(f[1]), close, high: num(f[3]), low: num(f[4]), volume: num(f[5]) });
+          }
+          if (rows.length) return normalizeRows(rows);
+          throw new Error("K \u7EBF\u4E3A\u7A7A");
+        } catch (e) {
+          errors.push(`\u4E1C\u8D22:${e.message || e}`);
+        }
+        if (typeof window === "undefined") {
+          try {
+            const json = await fetchJsonRetry(
+              `https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?symbol=sh000001&scale=240&ma=no&datalen=900`,
+              { timeout: 1e4, headers: { Referer: "https://finance.sina.com.cn/" } },
+              1
+            );
+            const rows = [];
+            for (const item of Array.isArray(json) ? json : []) {
+              const date = String(item.day || "");
+              const close = num(item.close);
+              if (!isValidDate(date) || close == null) continue;
+              rows.push({ date, open: num(item.open), close, high: num(item.high), low: num(item.low), volume: num(item.volume) });
+            }
+            if (rows.length) return normalizeRows(rows);
+            throw new Error("K \u7EBF\u4E3A\u7A7A");
+          } catch (e) {
+            errors.push(`\u65B0\u6D6A:${e.message || e}`);
+          }
+        }
+        throw new Error(`\u4E0A\u8BC1\u6307\u6570\u83B7\u53D6\u5931\u8D25\uFF08${errors.join("\uFF1B")}\uFF09`);
       }
       async function fetchBondYield() {
-        const json = await fetchJson(
+        const json = await fetchJsonRetry(
           `${EM_DATA}?reportName=RPTA_WEB_TREASURYYIELD&columns=ALL&pageNumber=1&pageSize=40&sortColumns=SOLAR_DATE&sortTypes=-1`,
-          { timeout: 15e3 }
+          { timeout: 12e3 },
+          1
         );
         const list = json?.result?.data;
         if (!Array.isArray(list) || !list.length) throw new Error("\u56FD\u503A\u6536\u76CA\u7387\u6570\u636E\u4E3A\u7A7A");
@@ -2230,17 +2290,18 @@
         if (!rows.length) throw new Error("\u56FD\u503A\u6536\u76CA\u7387\u89E3\u6790\u5931\u8D25");
         return rows;
       }
+      var valuationCache = null;
       async function fetchValuation() {
-        const direct = () => fetchJson(DANJUAN_URL, { timeout: 7e3 });
+        const direct = () => fetchJsonRetry(DANJUAN_URL, { timeout: 7e3 }, 1);
         const proxies = [
           `https://api.allorigins.win/raw?url=${encodeURIComponent(DANJUAN_URL)}`,
           `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(DANJUAN_URL)}`
         ];
         const parse = (json) => {
-          const data = json?.data || {};
+          const data = json?.data?.data || json?.data || {};
           const pe = num(data.pe);
           if (pe == null) throw new Error("\u4F30\u503C\u6570\u636E\u4E3A\u7A7A");
-          return {
+          const out = {
             date: data.date || null,
             pe,
             pb: num(data.pb),
@@ -2249,21 +2310,37 @@
             dividendYield: num(data.yeild),
             roe: num(data.roe)
           };
+          valuationCache = out;
+          return out;
         };
         try {
           return parse(await direct());
         } catch (directErr) {
-          if (typeof window === "undefined") throw directErr;
-          const proxyFns = proxies.map(async (url) => {
-            const res = await fetch(url, { signal: AbortSignal.timeout(8e3) });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            return parse(await res.json());
-          });
-          try {
-            return await Promise.any(proxyFns);
-          } catch {
-            throw directErr;
+          if (typeof window !== "undefined") {
+            const backendUrl = String(typeof globalThis !== "undefined" && globalThis.__ttsBackendUrl && globalThis.__ttsBackendUrl() || "").replace(/\/$/, "");
+            const proxyFns = proxies.map(async (url) => {
+              const res = await fetch(url, { signal: AbortSignal.timeout(8e3) });
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              return parse(await res.json());
+            });
+            if (backendUrl) {
+              proxyFns.unshift(
+                (async () => {
+                  const res = await fetch(`${backendUrl}/api/proxy/valuation`, { signal: AbortSignal.timeout(8e3) });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  return parse(await res.json());
+                })()
+              );
+            }
+            try {
+              return await Promise.any(proxyFns);
+            } catch {
+              if (valuationCache) return valuationCache;
+              throw directErr;
+            }
           }
+          if (valuationCache) return valuationCache;
+          throw directErr;
         }
       }
       function rowTurnover(r) {
@@ -2908,6 +2985,7 @@ ${conclusion}`,
         };
       }
       var rawCache = { ts: 0, data: null };
+      var lastGoodRaw = { data: null };
       async function fetchRaw({ force = false, onProgress } = {}) {
         if (!force && rawCache.data && Date.now() - rawCache.ts < 5 * 60 * 1e3) {
           return rawCache.data;
@@ -2926,11 +3004,25 @@ ${conclusion}`,
           fetchValuation()
         ]);
         const warnings = [];
-        const marginRows = marginRes.status === "fulfilled" ? marginRes.value : [];
-        const indexRows = indexRes.status === "fulfilled" ? indexRes.value : [];
-        if (marginRes.status === "rejected") warnings.push(`\u4E24\u878D\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF1A${marginRes.reason?.message || marginRes.reason}`);
-        if (indexRes.status === "rejected") warnings.push(`\u4E0A\u8BC1\u6307\u6570\u83B7\u53D6\u5931\u8D25\uFF1A${indexRes.reason?.message || indexRes.reason}`);
+        const prev = lastGoodRaw.data || rawCache.data || null;
+        let marginRows = marginRes.status === "fulfilled" ? marginRes.value : [];
+        let indexRows = indexRes.status === "fulfilled" ? indexRes.value : [];
+        if (!marginRows.length && prev?.marginRows?.length) {
+          marginRows = prev.marginRows;
+          warnings.push("\u4E24\u878D\u5B9E\u65F6\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u5DF2\u4F7F\u7528\u4E0A\u6B21\u7F13\u5B58\u6570\u636E");
+        } else if (marginRes.status === "rejected") {
+          warnings.push(`\u4E24\u878D\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF1A${marginRes.reason?.message || marginRes.reason}`);
+        }
+        if (!indexRows.length && prev?.indexRows?.length) {
+          indexRows = prev.indexRows;
+          warnings.push("\u4E0A\u8BC1\u6307\u6570\u5B9E\u65F6\u83B7\u53D6\u5931\u8D25\uFF0C\u5DF2\u4F7F\u7528\u4E0A\u6B21\u7F13\u5B58\u6570\u636E");
+        } else if (indexRes.status === "rejected") {
+          warnings.push(`\u4E0A\u8BC1\u6307\u6570\u83B7\u53D6\u5931\u8D25\uFF1A${indexRes.reason?.message || indexRes.reason}`);
+        }
         if (!marginRows.length && !indexRows.length) {
+          if (prev?.marginRows?.length || prev?.indexRows?.length) {
+            return { ...prev, warnings: ["\u5B9E\u65F6\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u5F53\u524D\u663E\u793A\u4E0A\u6B21\u7F13\u5B58\u6570\u636E"], fromCache: true };
+          }
           throw new Error(warnings.join("\uFF1B") || "\u5E95\u90E8\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC");
         }
         let bond = null;
@@ -2940,18 +3032,25 @@ ${conclusion}`,
           const prior = rows.length > 20 ? rows[rows.length - 21] : rows[0];
           const cn10Change20 = latest.cn10 != null && prior.cn10 != null ? latest.cn10 - prior.cn10 : null;
           bond = { rows, latest, cn10Change20 };
+        } else if (prev?.bond) {
+          bond = prev.bond;
+          warnings.push("\u56FD\u503A\u6536\u76CA\u7387\u83B7\u53D6\u5931\u8D25\uFF0C\u5DF2\u4F7F\u7528\u4E0A\u6B21\u7F13\u5B58\u6570\u636E");
         } else if (bondRes.status === "rejected") {
           warnings.push(`\u56FD\u503A\u6536\u76CA\u7387\u83B7\u53D6\u5931\u8D25\uFF1A${bondRes.reason?.message || bondRes.reason}`);
         }
         let valuation = null;
         if (valuationRes.status === "fulfilled") {
           valuation = valuationRes.value;
+        } else if (prev?.valuation) {
+          valuation = prev.valuation;
+          warnings.push("\u6CAA\u6DF1300\u4F30\u503C\u5206\u4F4D\u83B7\u53D6\u5931\u8D25\uFF0C\u5DF2\u4F7F\u7528\u4E0A\u6B21\u7F13\u5B58\u6570\u636E");
         } else {
-          warnings.push("\u6CAA\u6DF1300\u4F30\u503C\u5206\u4F4D\u4E0D\u53EF\u7528\uFF08\u53EF\u80FD\u53D7\u8DE8\u57DF\u9650\u5236\uFF09\uFF0C\u4FE1\u53F7 5 \u4E0E\u4F30\u503C\u6761\u4EF6\u5C06\u6807\u8BB0\u4E3A N/A");
+          warnings.push("\u6CAA\u6DF1300\u4F30\u503C\u5206\u4F4D\u6682\u4E0D\u53EF\u7528\uFF08\u4E0D\u5F71\u54CD\u4E24\u878D\u56DB\u4FE1\u53F7\uFF09\uFF0C\u4FE1\u53F7 5 \u4E0E\u4F30\u503C\u6761\u4EF6\u6807\u8BB0\u4E3A N/A");
         }
-        const data = { marginRows, indexRows, bond, valuation, warnings, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        const data = { marginRows, indexRows, bond, valuation, warnings, fetchedAt: (/* @__PURE__ */ new Date()).toISOString(), fromCache: false };
         rawCache.ts = Date.now();
         rawCache.data = data;
+        if (marginRows.length && indexRows.length) lastGoodRaw.data = data;
         return data;
       }
       async function loadBottomData2({ anchorDate, catalysts, force = false, onProgress } = {}) {
@@ -2980,6 +3079,7 @@ ${conclusion}`,
             valuation: !!raw.valuation
           },
           warnings: raw.warnings,
+          fromCache: !!raw.fromCache,
           strategy,
           margin: marginReport
         };
@@ -3569,7 +3669,46 @@ ${conclusion}`,
       analysis
     };
   }
+  window.__ttsBackendUrl = () => {
+    try {
+      const saved = String(localStorage.getItem("tts-backend-url-v1") || "").trim();
+      if (saved) return saved.replace(/\/$/, "");
+    } catch {
+    }
+    return "http://127.0.0.1:8787";
+  };
   window.api = {
+    async backendInfo() {
+      return { ok: true, data: { url: window.__ttsBackendUrl(), desktop: false } };
+    },
+    async accountCall(path, method = "GET", body = null, token = "") {
+      const base = window.__ttsBackendUrl();
+      try {
+        const headers = { Accept: "application/json" };
+        if (body != null) headers["Content-Type"] = "application/json";
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(base + path, {
+          method,
+          headers,
+          body: body != null ? JSON.stringify(body) : void 0
+        });
+        let json = null;
+        try {
+          json = await res.json();
+        } catch {
+          json = null;
+        }
+        return {
+          ok: res.ok && json?.ok !== false,
+          status: res.status,
+          data: json?.data,
+          error: json?.error || (res.ok ? "" : `HTTP ${res.status}`),
+          code: json?.code
+        };
+      } catch (e) {
+        return { ok: false, status: 0, error: `\u65E0\u6CD5\u8FDE\u63A5\u540E\u7AEF\u670D\u52A1\uFF08${base}\uFF09\uFF1A${e && e.message ? e.message : e}` };
+      }
+    },
     async search(q, assetType) {
       try {
         return { ok: true, data: await resolveStock(q, { assetType }) };

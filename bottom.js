@@ -565,8 +565,29 @@
       if (!res || !res.ok) throw new Error(res?.error || '加载失败');
       state.data = res.data;
       state.loadedOnce = true;
+      try {
+        localStorage.setItem('tts-bottom-cache-v1', JSON.stringify(res.data));
+      } catch {
+        /* 缓存失败不影响展示 */
+      }
     } catch (err) {
-      state.error = err && err.message ? err.message : String(err);
+      let cached = null;
+      try {
+        cached = JSON.parse(localStorage.getItem('tts-bottom-cache-v1') || 'null');
+      } catch {
+        cached = null;
+      }
+      if (cached && cached.margin && cached.strategy) {
+        state.data = {
+          ...cached,
+          warnings: [`实时数据获取失败（${err && err.message ? err.message : String(err)}），当前显示上次缓存数据`],
+          fromCache: true,
+        };
+        state.loadedOnce = true;
+        state.error = '';
+      } else {
+        state.error = err && err.message ? err.message : String(err);
+      }
     } finally {
       state.loading = false;
       render();
