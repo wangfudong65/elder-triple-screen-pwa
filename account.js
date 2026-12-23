@@ -70,7 +70,7 @@
     if (!btn) return;
     btn.textContent = state.user ? state.user.username : '登录';
     btn.classList.toggle('logged-in', !!state.user);
-    btn.title = state.user ? `${state.user.username}（${state.user.role === 'admin' ? '管理员' : '用户'}）` : '登录 / 注册';
+    btn.title = state.user ? `${state.user.username}（${state.user.role === 'admin' ? '管理员' : '普通用户（只读）'}）` : '登录';
   }
 
   async function refreshMe() {
@@ -101,42 +101,25 @@
   }
 
   function backendSettingsHtml() {
-    if (state.desktop) {
-      return `<div class="account-backend">桌面端后端服务：<code>${e(state.backendUrl || '本地服务')}</code>（数据保存在本机，局域网/公网共享需单独部署 server）</div>`;
-    }
-    return (
-      `<div class="account-backend-box">` +
-      `<label>后端服务地址（PWA 需要能访问到运行中的 server）` +
-      `<div class="account-inline"><input id="backendUrlInput" type="url" value="${e(state.backendUrl)}" placeholder="https://your-server.example.com" />` +
-      `<button id="backendUrlSave" class="btn-ghost" type="button">保存地址</button></div></label>` +
-      `<div class="account-hint">默认 http://127.0.0.1:8787（仅本机）。要让别人登录后看到共享记录，请把 server 部署到公网/局域网并填写其地址。</div>` +
-      `</div>`
-    );
+    return `<div class="account-backend">账户与记录服务：<code>云端已连接</code>（数据保存在云端，无需手动配置服务地址）</div>`;
   }
 
   function loginHtml() {
     return (
-      `<div class="account-tabs">` +
-      `<button type="button" class="account-tab ${state.mode === 'login' ? 'active' : ''}" data-auth-mode="login">登录</button>` +
-      `<button type="button" class="account-tab ${state.mode === 'register' ? 'active' : ''}" data-auth-mode="register">注册</button>` +
-      `</div>` +
       messageHtml() +
       `<form id="authForm" class="account-form">` +
-      `<label>用户名<input id="authUsername" type="text" autocomplete="username" maxlength="20" placeholder="2-20 位字母/数字/中文" required /></label>` +
-      `<label>密码<input id="authPassword" type="password" autocomplete="${state.mode === 'login' ? 'current-password' : 'new-password'}" maxlength="64" placeholder="至少 6 位" required /></label>` +
-      (state.mode === 'register'
-        ? `<label>确认密码<input id="authPassword2" type="password" autocomplete="new-password" maxlength="64" placeholder="再次输入密码" required /></label>` +
-          `<div class="account-hint">注册后默认有效期 30 天，管理员可在用户管理中调整有效期或删除账号。</div>`
-        : '') +
-      `<button class="btn-primary account-submit" type="submit" ${state.busy ? 'disabled' : ''}>${state.mode === 'login' ? '登录' : '注册并登录'}</button>` +
+      `<label>用户名<input id="authUsername" type="text" autocomplete="username" maxlength="20" placeholder="请输入管理员开通的用户名" required /></label>` +
+      `<label>密码<input id="authPassword" type="password" autocomplete="current-password" maxlength="64" placeholder="请输入密码" required /></label>` +
+      `<button class="btn-primary account-submit" type="submit" ${state.busy ? 'disabled' : ''}>登录</button>` +
       `</form>` +
+      `<div class="account-hint">账号由管理员统一开通，不能自行注册。请联系管理员设置账号、初始密码和有效期。</div>` +
       backendSettingsHtml()
     );
   }
 
   function profileHtml() {
     const u = state.user;
-    const roleText = u.role === 'admin' ? '管理员（最高权限）' : '普通用户';
+    const roleText = u.role === 'admin' ? '管理员（最高权限）' : '普通用户（只读）';
     const expiry = u.expiresAt ? `${u.expiresAt}${u.expired ? '（已过期）' : ''}` : '永久有效';
     return (
       `<div class="account-profile">` +
@@ -155,11 +138,11 @@
       `<label>新密码<input id="newPassword" type="password" autocomplete="new-password" minlength="6" required /></label>` +
       `<button class="btn-ghost" type="submit">更新密码</button>` +
       `</form>` +
-      `<div class="account-hint">首次使用默认管理员 admin / admin123456，请立即修改密码。</div>` +
+      `<div class="account-hint">${u.role === 'admin' ? '管理员账号拥有最高权限，可管理用户和仓位/思路记录。' : '普通用户登录后只能查看管理员共享的仓位与思路记录。'}</div>` +
       `</div>` +
       `<div class="account-card">` +
-      `<h3>我的记录</h3>` +
-      `<div class="account-hint">登录后可在顶栏「记录」中新增仓位和思路；共享记录其他登录用户可见，仅自己可见的记录只有本人和管理员可见。</div>` +
+      `<h3>${u.role === 'admin' ? '仓位与思路记录' : '共享记录'}</h3>` +
+      `<div class="account-hint">${u.role === 'admin' ? '可在顶栏「记录」中新增、编辑、删除仓位和思路；普通用户登录后只能查看共享记录。' : '你当前是只读用户，可以查看管理员共享的仓位与思路记录，不能新增或修改。'}</div>` +
       `<button id="openJournalBtn" class="btn-primary" type="button">打开仓位与思路记录</button>` +
       `</div>` +
       `</div>` +
@@ -221,15 +204,6 @@
     const body = $('accountBody');
     if (!body) return;
 
-    body.querySelectorAll('[data-auth-mode]').forEach((btn) => {
-      btn.onclick = () => {
-        state.mode = btn.dataset.authMode === 'register' ? 'register' : 'login';
-        state.error = '';
-        state.message = '';
-        render();
-      };
-    });
-
     const authForm = $('authForm');
     if (authForm) {
       authForm.onsubmit = async (ev) => {
@@ -237,28 +211,18 @@
         if (state.busy) return;
         const username = $('authUsername').value.trim();
         const password = $('authPassword').value;
-        if (state.mode === 'register' && password !== $('authPassword2').value) {
-          state.error = '两次输入的密码不一致';
-          render();
-          return;
-        }
         state.busy = true;
         state.error = '';
         state.message = '';
         render();
         try {
-          const res = await window.api.accountCall(
-            state.mode === 'register' ? '/api/auth/register' : '/api/auth/login',
-            'POST',
-            { username, password },
-            ''
-          );
+          const res = await window.api.accountCall('/api/auth/login', 'POST', { username, password }, '');
           if (!res.ok) {
-            state.error = res.error || '操作失败';
+            state.error = res.error || '登录失败';
           } else {
             saveToken(res.data.token);
             state.user = res.data.user;
-            state.message = state.mode === 'register' ? '注册成功，已自动登录' : '登录成功';
+            state.message = '登录成功';
             updateAccountBtn();
             emitAuthChange();
             if (state.user.role === 'admin') await loadUsers();
@@ -307,17 +271,6 @@
       openJournalBtn.onclick = () => {
         closeModal();
         window.dispatchEvent(new CustomEvent('openjournal'));
-      };
-    }
-
-    const backendSave = $('backendUrlSave');
-    if (backendSave) {
-      backendSave.onclick = async () => {
-        setBackendUrl($('backendUrlInput')?.value || '');
-        state.message = '后端地址已保存';
-        state.error = '';
-        await refreshMe();
-        render();
       };
     }
 

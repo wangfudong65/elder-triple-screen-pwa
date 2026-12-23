@@ -3669,14 +3669,7 @@ ${conclusion}`,
       analysis
     };
   }
-  window.__ttsBackendUrl = () => {
-    try {
-      const saved = String(localStorage.getItem("tts-backend-url-v1") || "").trim();
-      if (saved) return saved.replace(/\/$/, "");
-    } catch {
-    }
-    return "http://127.0.0.1:8787";
-  };
+  window.__ttsBackendUrl = () => "https://elder-ts-alerts-api.pages.dev";
   window.api = {
     async backendInfo() {
       return { ok: true, data: { url: window.__ttsBackendUrl(), desktop: false } };

@@ -73,7 +73,7 @@
     if (entry.action) meta.push(`<span class="journal-action action-${e(entry.action)}">${e(entry.action)}</span>`);
     if (entry.positionPct != null) meta.push(`<span>仓位 ${Number(entry.positionPct).toFixed(2)}%</span>`);
     if (entry.price != null) meta.push(`<span>价格 ${Number(entry.price)}</span>`);
-    const canEdit = entry.canEdit || entry.isOwner;
+    const canEdit = !!entry.canEdit;
     return (
       `<article class="journal-card" data-id="${e(entry.id)}">` +
       `<div class="journal-card-top">` +
@@ -100,29 +100,31 @@
     const user = auth().getUser();
     if (!user) {
       body.innerHTML =
-        `<div class="journal-empty"><p>请先登录后查看和记录仓位思路。</p>` +
-        `<button id="journalLoginBtn" class="btn-primary" type="button">去登录 / 注册</button></div>`;
+        `<div class="journal-empty"><p>请先登录后查看仓位与思路记录。</p>` +
+        `<button id="journalLoginBtn" class="btn-primary" type="button">去登录</button></div>`;
       $('journalLoginBtn') && ($('journalLoginBtn').onclick = () => {
         closeModal();
         auth().openAccount();
       });
       return;
     }
+    const isAdmin = user.role === 'admin';
     const filtered = state.entries.filter((x) => state.filter === 'all' || x.type === state.filter);
     const list = filtered.length
       ? filtered.map(cardHtml).join('')
-      : `<div class="journal-empty"><p>${state.loading ? '加载中…' : '还没有记录，点击「新建记录」开始记录仓位与思路。'}</p></div>`;
+      : `<div class="journal-empty"><p>${state.loading ? '加载中…' : isAdmin ? '还没有记录，点击「新建记录」开始记录仓位与思路。' : '管理员还没有共享记录。'}</p></div>`;
     body.innerHTML =
       msgHtml() +
+      (isAdmin ? '' : `<div class="account-hint">当前为普通用户（只读），只能查看管理员共享的仓位与思路记录。</div>`) +
       `<div class="journal-toolbar">` +
       `<div class="journal-filters">` +
       `<button type="button" class="journal-filter ${state.filter === 'all' ? 'active' : ''}" data-jfilter="all">全部</button>` +
       `<button type="button" class="journal-filter ${state.filter === 'position' ? 'active' : ''}" data-jfilter="position">仓位</button>` +
       `<button type="button" class="journal-filter ${state.filter === 'idea' ? 'active' : ''}" data-jfilter="idea">思路</button>` +
       `</div>` +
-      `<button id="journalNewBtn" class="btn-primary" type="button">${state.formOpen ? '收起表单' : '新建记录'}</button>` +
+      (isAdmin ? `<button id="journalNewBtn" class="btn-primary" type="button">${state.formOpen ? '收起表单' : '新建记录'}</button>` : '') +
       `</div>` +
-      (state.formOpen ? formHtml() : '') +
+      (isAdmin && state.formOpen ? formHtml() : '') +
       `<div class="journal-list">${list}</div>`;
     bindBody();
   }
