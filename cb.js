@@ -122,6 +122,7 @@
     state.selected = null;
     const detail = $('cbDetail');
     if (detail) detail.classList.add('hidden');
+    window.dispatchEvent(new CustomEvent('cbchange'));
   }
 
   // ---------- 提示与加载状态 ----------
@@ -630,6 +631,40 @@
       });
     }
   }
+
+  // ---------- AI 上下文 ----------
+  window.__ttsCbContext = () => ({
+    modalOpen: !$('cbModal')?.classList.contains('hidden'),
+    loadedFilters: state.loadedFilters || null,
+    currentFilters: filters(),
+    totalAll: state.totalAll,
+    loaded: state.items.length,
+    items: state.items
+      .slice()
+      .sort((a, b) => (a.doubleLow ?? 1e9) - (b.doubleLow ?? 1e9))
+      .map((item) => ({
+        code: item.code,
+        name: item.name,
+        price: item.price,
+        premiumPct: item.premiumPct,
+        doubleLow: item.doubleLow,
+        ytm: item.ytm,
+        remainingScale: item.remainingScale,
+        remainingYears: item.remainingYears,
+        stockCode: item.stockCode,
+        stockName: item.stockName,
+        volatility: item.volatility,
+        rating: item.rating,
+        creditScore: item.credit ? item.credit.score : null,
+        creditGrade: item.credit ? item.credit.grade : null,
+        creditLabel: item.credit ? item.credit.label : null,
+        stateOwned: item.stateOwned,
+        ownershipLabel: item.ownershipLabel,
+        orgForm: item.orgForm,
+        controller: item.controller,
+        holder: item.holder,
+      })),
+  });
 
   function init() {
     if (!$('cbModal')) return;

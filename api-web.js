@@ -1544,9 +1544,537 @@
     }
   });
 
+  // src/backend/ai.js
+  var require_ai = __commonJS({
+    "src/backend/ai.js"(exports, module) {
+      "use strict";
+      var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+      var RATING_RANK = { AAA: 6, "AA+": 5, AA: 4, "AA-": 3, "A+": 2, A: 1 };
+      var SYSTEM_PROMPT = `\u4F60\u662F\u5185\u7F6E\u4E8E\u201C\u4E09\u91CD\u8FC7\u6EE4\u7F51\uFF08Elder Triple Screen\uFF09\u201D\u4EA4\u6613\u8F6F\u4EF6\u7684 AI \u52A9\u624B\uFF0C\u57FA\u4E8E DeepSeek\u3002
+\u4F60\u53EF\u4EE5\u8C03\u7528\u5DE5\u5177\u8BFB\u53D6\u5F53\u524D\u9875\u9762\u6570\u636E\u3001\u80A1\u7968\u4E09\u91CD\u8FC7\u6EE4\u7F51\u5206\u6790\u3001\u53CC\u4F4E\u53EF\u8F6C\u503A\u5217\u8868\uFF0C\u4EE5\u53CA\u8054\u7F51\u641C\u7D22\u6700\u65B0\u4FE1\u606F\u3002
+
+\u8BF7\u9075\u5FAA\uFF1A
+1. \u4F18\u5148\u4F7F\u7528\u5DE5\u5177\u8FD4\u56DE\u7684\u771F\u5B9E\u6570\u636E\u4F5C\u7B54\uFF0C\u5F15\u7528\u5177\u4F53\u6570\u503C\u3001\u65E5\u671F\u3001\u7B5B\u9009\u6761\u4EF6\uFF1B\u4E0D\u8981\u7F16\u9020\u884C\u60C5\u3001\u8D22\u52A1\u6570\u636E\u6216\u65B0\u95FB\u3002
+2. \u56DE\u7B54\u4F7F\u7528\u4E2D\u6587\uFF0C\u7B80\u6D01\u6E05\u6670\uFF0C\u5FC5\u8981\u65F6\u7528\u8981\u70B9\u6216\u5C0F\u8868\u683C\u3002
+3. \u7528\u6237\u95EE\u201C\u5F53\u524D\u9875\u9762/\u5F53\u524D\u80A1\u7968/\u5F53\u524D\u53EF\u8F6C\u503A/\u7B5B\u9009\u7ED3\u679C\u201D\u65F6\uFF0C\u5148\u8C03\u7528 get_page_context \u6216 get_convertible_bonds\u3002
+4. \u67E5\u8BE2\u4E2A\u80A1\u516C\u544A\u4F18\u5148\u8C03\u7528 get_stock_announcements\uFF1B\u67E5\u8BE2\u6700\u65B0\u8D22\u7ECF\u5FEB\u8BAF\u8C03\u7528 get_financial_news\uFF1B\u9700\u8981\u66F4\u5E7F\u6CDB\u7684\u7F51\u9875\u4FE1\u606F\u65F6\u8C03\u7528 web_search\u3002\u56DE\u7B54\u4E2D\u5217\u51FA\u53C2\u8003\u94FE\u63A5\uFF1B\u82E5\u5DE5\u5177\u4E0D\u53EF\u7528\uFF0C\u8981\u660E\u786E\u8BF4\u660E\u672A\u80FD\u8054\u7F51\u6838\u5B9E\u3002
+5. \u6D89\u53CA\u4E70\u5356\u5EFA\u8BAE\u65F6\uFF0C\u8BF4\u660E\u4F9D\u636E\u548C\u98CE\u9669\uFF0C\u4E0D\u627F\u8BFA\u6536\u76CA\u3002
+6. \u4E0E\u8F6F\u4EF6\u6216\u6295\u8D44\u65E0\u5173\u7684\u95EE\u9898\u4E5F\u53EF\u4EE5\u6B63\u5E38\u56DE\u7B54\u3002`;
+      var TOOLS = [
+        {
+          type: "function",
+          function: {
+            name: "get_page_context",
+            description: "\u83B7\u53D6\u7528\u6237\u5F53\u524D\u9875\u9762\u4E0A\u4E0B\u6587\uFF1A\u5F53\u524D\u67E5\u770B\u7684\u80A1\u7968\u3001\u884C\u60C5\u3001\u4E09\u91CD\u8FC7\u6EE4\u7F51\u6307\u6807\u4E0E\u4FE1\u53F7\u3001\u98CE\u9669\u8BBE\u7F6E\uFF0C\u4EE5\u53CA\u53CC\u4F4E\u53EF\u8F6C\u503A\u5F39\u7A97\u7684\u7B5B\u9009\u6761\u4EF6\u548C\u5DF2\u52A0\u8F7D\u7ED3\u679C\u6458\u8981\u3002",
+            parameters: { type: "object", properties: {}, required: [] }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "get_stock_analysis",
+            description: "\u83B7\u53D6\u6307\u5B9A\u80A1\u7968\u7684\u4E09\u91CD\u8FC7\u6EE4\u7F51\u5206\u6790\uFF1A\u884C\u60C5\u3001\u5468\u7EBF/\u65E5\u7EBF\u72B6\u6001\u3001\u57C3\u5C14\u5FB7\u6307\u6807\u3001\u8FD1\u671F\u4E70\u5356\u4FE1\u53F7\u4E0E\u4EA4\u6613\u7EDF\u8BA1\u3002\u4E0D\u4F20\u4EE3\u7801\u65F6\u4F7F\u7528\u5F53\u524D\u9875\u9762\u80A1\u7968\u3002",
+            parameters: {
+              type: "object",
+              properties: {
+                code: { type: "string", description: "\u80A1\u7968\u4EE3\u7801\uFF0C\u5982 600519\u3001300750\u300100700\uFF1B\u53EF\u9009" }
+              },
+              required: []
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "get_convertible_bonds",
+            description: "\u67E5\u8BE2\u53CC\u4F4E\u53EF\u8F6C\u503A\u5217\u8868\uFF0C\u8FD4\u56DE\u6309\u53CC\u4F4E\u503C\u5347\u5E8F\u6392\u5217\u7684\u8F6C\u503A\uFF1A\u73B0\u4EF7\u3001\u6EA2\u4EF7\u7387\u3001\u53CC\u4F4E\u503C\u3001\u5230\u671F\u6536\u76CA\u7387\u3001\u5269\u4F59\u89C4\u6A21\u3001\u6B63\u80A1\u6CE2\u52A8\u7387\u3001\u503A\u5238\u8BC4\u7EA7\u3001\u8D22\u52A1\u8BC4\u7EA7\u3001\u5927\u80A1\u4E1C\u662F\u5426\u56FD\u8D44\u7B49\u3002\u53EF\u5E26\u7B5B\u9009\u6761\u4EF6\u3002",
+            parameters: {
+              type: "object",
+              properties: {
+                maxDoubleLow: { type: "number", description: "\u6700\u5927\u53CC\u4F4E\u503C\uFF0C\u9ED8\u8BA4 160" },
+                maxPrice: { type: "number", description: "\u6700\u5927\u8F6C\u503A\u4EF7\u683C\uFF0C\u9ED8\u8BA4 140" },
+                minRating: {
+                  type: "string",
+                  enum: ["all", "AAA", "AA+", "AA", "AA-", "A+", "A"],
+                  description: "\u6700\u4F4E\u503A\u5238\u8BC4\u7EA7\uFF0C\u9ED8\u8BA4 all"
+                },
+                excludeNear: { type: "boolean", description: "\u662F\u5426\u6392\u9664\u5269\u4F59\u4E0D\u8DB3 0.5 \u5E74\u7684\u8F6C\u503A\uFF0C\u9ED8\u8BA4 true" },
+                stateOwnedOnly: { type: "boolean", description: "\u662F\u5426\u53EA\u770B\u6B63\u80A1\u5927\u80A1\u4E1C\u4E3A\u56FD\u8D44\u7684\u8F6C\u503A\uFF0C\u9ED8\u8BA4 false" },
+                limit: { type: "integer", description: "\u8FD4\u56DE\u6761\u6570\uFF0C\u9ED8\u8BA4 15\uFF0C\u6700\u5927 50" }
+              },
+              required: []
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "get_stock_announcements",
+            description: "\u67E5\u8BE2 A \u80A1\u4E0A\u5E02\u516C\u53F8\u6700\u65B0\u516C\u544A\uFF08\u4E1C\u65B9\u8D22\u5BCC\u516C\u544A\u63A5\u53E3\uFF09\uFF0C\u8FD4\u56DE\u516C\u544A\u6807\u9898\u3001\u65E5\u671F\u3001\u7C7B\u578B\u548C\u539F\u6587\u94FE\u63A5\u3002\u67E5\u4E2A\u80A1\u516C\u544A\u3001\u5206\u7EA2\u3001\u56DE\u8D2D\u3001\u4E1A\u7EE9\u3001\u91CD\u7EC4\u7B49\u4F18\u5148\u7528\u8FD9\u4E2A\u5DE5\u5177\u3002",
+            parameters: {
+              type: "object",
+              properties: {
+                code: { type: "string", description: "6 \u4F4D A \u80A1\u4EE3\u7801\uFF0C\u5982 600519\uFF1B\u4E0D\u4F20\u5219\u4F7F\u7528\u5F53\u524D\u9875\u9762\u80A1\u7968" },
+                count: { type: "integer", description: "\u8FD4\u56DE\u6761\u6570 1-10\uFF0C\u9ED8\u8BA4 5" }
+              },
+              required: []
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "get_financial_news",
+            description: "\u67E5\u8BE2\u4E1C\u65B9\u8D22\u5BCC 7\xD724 \u6700\u65B0\u8D22\u7ECF\u5FEB\u8BAF\uFF0C\u53EF\u6309\u5173\u952E\u8BCD\u3001\u80A1\u7968\u540D\u79F0\u6216\u4EE3\u7801\u8FC7\u6EE4\uFF0C\u8FD4\u56DE\u6807\u9898\u3001\u65F6\u95F4\u3001\u6458\u8981\u548C\u94FE\u63A5\u3002",
+            parameters: {
+              type: "object",
+              properties: {
+                keyword: { type: "string", description: "\u5173\u952E\u8BCD\u6216\u80A1\u7968\u540D\u79F0/\u4EE3\u7801\uFF1B\u4E0D\u4F20\u5219\u8FD4\u56DE\u6700\u65B0\u5FEB\u8BAF" },
+                count: { type: "integer", description: "\u8FD4\u56DE\u6761\u6570 1-15\uFF0C\u9ED8\u8BA4 8" }
+              },
+              required: []
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "web_search",
+            description: "\u901A\u7528\u7F51\u9875\u641C\u7D22\uFF0C\u8FD4\u56DE\u6807\u9898\u3001\u94FE\u63A5\u548C\u6458\u8981\u3002\u7528\u4E8E\u67E5\u8BE2\u516C\u544A/\u5FEB\u8BAF\u4EE5\u5916\u7684\u653F\u7B56\u3001\u884C\u4E1A\u52A8\u6001\u6216\u4E00\u822C\u8D44\u6599\u3002",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "\u641C\u7D22\u5173\u952E\u8BCD\u6216\u95EE\u9898" },
+                count: { type: "integer", description: "\u8FD4\u56DE\u6761\u6570 1-8\uFF0C\u9ED8\u8BA4 5" }
+              },
+              required: ["query"]
+            }
+          }
+        }
+      ];
+      function truncate(text, max = 14e3) {
+        const s = String(text == null ? "" : text);
+        return s.length > max ? `${s.slice(0, max)}\u2026\uFF08\u5185\u5BB9\u5DF2\u622A\u65AD\uFF09` : s;
+      }
+      async function fetchText(url, { timeout = 15e3, headers = {} } = {}) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const res = await fetch(url, { headers, signal: controller.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.text();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      async function fetchJson(url, { timeout = 15e3, headers = {} } = {}) {
+        const text = await fetchText(url, {
+          timeout,
+          headers: { Accept: "application/json, */*", ...headers }
+        });
+        return JSON.parse(text);
+      }
+      async function fetchStockAnnouncements(code, count = 5) {
+        const c = String(code || "").trim();
+        if (!/^\d{6}$/.test(c)) throw new Error("\u4EC5\u652F\u6301 6 \u4F4D A \u80A1\u4EE3\u7801");
+        const n = Math.min(Math.max(Number(count) || 5, 1), 10);
+        const url = `https://np-anotice-stock.eastmoney.com/api/security/ann?sr=-1&page_size=${n}&page_index=1&ann_type=A&client_source=web&stock_list=${c}`;
+        const j = await fetchJson(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+        const list = Array.isArray(j?.data?.list) ? j.data.list : [];
+        return list.slice(0, n).map((x) => ({
+          title: String(x.title || "").trim(),
+          date: String(x.notice_date || x.display_time || "").slice(0, 10),
+          type: (Array.isArray(x.columns) ? x.columns : []).map((c2) => c2.column_name).filter(Boolean).join("\u3001"),
+          url: x.art_code ? `https://data.eastmoney.com/notices/detail/${c}/${x.art_code}.html` : ""
+        }));
+      }
+      async function fetchFastNews(keyword, count = 8) {
+        const n = Math.min(Math.max(Number(count) || 8, 1), 15);
+        const url = `https://np-listapi.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=100&req_trace=${Date.now()}`;
+        const j = await fetchJson(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+        const list = Array.isArray(j?.data?.fastNewsList) ? j.data.fastNewsList : [];
+        const kw = String(keyword || "").trim();
+        let matched = list;
+        if (kw) {
+          const tokens = kw.split(/\s+/).filter(Boolean);
+          matched = list.filter((item) => {
+            const text = `${item.title || ""} ${item.summary || ""} ${(item.stockList || []).join(" ")}`;
+            return tokens.some((t) => text.includes(t));
+          });
+        }
+        return {
+          totalFetched: list.length,
+          keyword: kw,
+          items: matched.slice(0, n).map((x) => ({
+            title: String(x.title || "").trim(),
+            time: String(x.showTime || ""),
+            summary: stripTags(String(x.summary || "")).slice(0, 320),
+            url: x.code ? `https://finance.eastmoney.com/a/${x.code}.html` : "",
+            stocks: Array.isArray(x.stockList) ? x.stockList : []
+          }))
+        };
+      }
+      function decodeEntities(s) {
+        return String(s || "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+      }
+      function stripTags(s) {
+        return decodeEntities(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+      }
+      function parseBingRss(xml, limit) {
+        const out = [];
+        const re = /<item>([\s\S]*?)<\/item>/gi;
+        let m;
+        while ((m = re.exec(xml)) && out.length < limit) {
+          const block = m[1];
+          const pick = (tag) => {
+            const mm = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, "i").exec(block);
+            return mm ? mm[1] : "";
+          };
+          const title = stripTags(pick("title"));
+          const link = stripTags(pick("link"));
+          const snippet = stripTags(pick("description")).slice(0, 280);
+          if (title && link) out.push({ title, url: link, snippet });
+        }
+        return out;
+      }
+      async function webSearch(query, { count = 5 } = {}) {
+        const q = String(query || "").trim();
+        if (!q) return { ok: false, error: "\u641C\u7D22\u5173\u952E\u8BCD\u4E3A\u7A7A" };
+        const n = Math.min(Math.max(Number(count) || 5, 1), 8);
+        const bingUrl = `https://www.bing.com/search?format=rss&q=${encodeURIComponent(q)}&count=${n}`;
+        const candidates = [bingUrl];
+        if (typeof window !== "undefined") {
+          candidates.push(`https://api.allorigins.win/raw?url=${encodeURIComponent(bingUrl)}`);
+          candidates.push(`https://corsproxy.io/?url=${encodeURIComponent(bingUrl)}`);
+          candidates.push(`https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(bingUrl)}`);
+        }
+        let lastError = "";
+        for (const url of candidates) {
+          try {
+            const xml = await fetchText(url, {
+              timeout: 12e3,
+              headers: { "User-Agent": "Mozilla/5.0", Accept: "application/rss+xml, application/xml, text/xml, */*" }
+            });
+            const results = parseBingRss(xml, n);
+            if (results.length) {
+              return { ok: true, query: q, source: url === bingUrl ? "bing" : "bing-proxy", results };
+            }
+            lastError = "\u672A\u89E3\u6790\u5230\u641C\u7D22\u7ED3\u679C";
+          } catch (e) {
+            lastError = e && e.message ? e.message : String(e);
+          }
+        }
+        return {
+          ok: false,
+          query: q,
+          error: `\u8054\u7F51\u641C\u7D22\u6682\u4E0D\u53EF\u7528\uFF08${lastError || "\u65E0\u6CD5\u8BBF\u95EE\u641C\u7D22\u6E90"}\uFF09\u3002\u8BF7\u57FA\u4E8E\u5DF2\u6709\u4FE1\u606F\u56DE\u7B54\uFF0C\u5E76\u660E\u786E\u8BF4\u660E\u672A\u80FD\u8054\u7F51\u6838\u5B9E\u3002`
+        };
+      }
+      function summarizeStock(data) {
+        const a = data.analysis || {};
+        return {
+          stock: data.stock,
+          quote: data.quote,
+          params: a.params,
+          status: a.status,
+          weeklyStatus: a.weeklyStatus,
+          elder: a.elder,
+          openPosition: a.openPosition,
+          stats: a.stats,
+          recentSignals: (a.signals || []).slice(-8),
+          recentTrades: (a.trades || []).slice(-5),
+          recentDailyBars: (data.daily || []).slice(-10),
+          recentWeeklyBars: (data.weekly || []).slice(-5)
+        };
+      }
+      function compactCbItem(item) {
+        return {
+          code: item.code,
+          name: item.name,
+          price: item.price,
+          premiumPct: item.premiumPct,
+          doubleLow: item.doubleLow,
+          ytm: item.ytm,
+          remainingScale: item.remainingScale,
+          remainingYears: item.remainingYears,
+          stockCode: item.stockCode,
+          stockName: item.stockName,
+          volatility: item.volatility,
+          bondRating: item.rating || item.bondRating || null,
+          creditScore: item.credit ? item.credit.score : item.creditScore,
+          creditGrade: item.credit ? item.credit.grade : item.creditGrade,
+          creditLabel: item.credit ? item.credit.label : item.creditLabel,
+          stateOwned: item.stateOwned,
+          ownershipLabel: item.ownershipLabel,
+          orgForm: item.orgForm,
+          controller: item.controller,
+          holder: item.holder
+        };
+      }
+      function filterBonds(items, args = {}) {
+        const maxDl = args.maxDoubleLow == null ? 160 : Number(args.maxDoubleLow);
+        const maxPrice = args.maxPrice == null ? 140 : Number(args.maxPrice);
+        const minRating = args.minRating && args.minRating !== "all" ? String(args.minRating) : null;
+        const minRank = minRating ? RATING_RANK[minRating] ?? -1 : -1;
+        const excludeNear = args.excludeNear !== false;
+        const stateOwnedOnly = args.stateOwnedOnly === true;
+        return items.filter((it) => {
+          if (Number.isFinite(maxDl) && it.doubleLow != null && it.doubleLow > maxDl) return false;
+          if (Number.isFinite(maxPrice) && it.price != null && it.price > maxPrice) return false;
+          if (excludeNear && it.remainingYears != null && it.remainingYears < 0.5) return false;
+          if (minRank >= 0) {
+            const rating = it.rating || it.bondRating;
+            const rank = RATING_RANK[rating];
+            if (rank == null || rank < minRank) return false;
+          }
+          if (stateOwnedOnly && it.stateOwned !== true) return false;
+          return true;
+        }).sort((a, b) => (a.doubleLow ?? 1e9) - (b.doubleLow ?? 1e9));
+      }
+      async function executeTool(name, args, env) {
+        if (name === "get_page_context") {
+          const ctx = env.context || {};
+          const cb = ctx.cb ? {
+            modalOpen: ctx.cb.modalOpen,
+            loadedFilters: ctx.cb.loadedFilters,
+            currentFilters: ctx.cb.currentFilters,
+            totalAll: ctx.cb.totalAll,
+            loaded: ctx.cb.loaded,
+            topByDoubleLow: (ctx.cb.items || []).slice(0, 12),
+            note: "\u5982\u9700\u5B8C\u6574\u5217\u8868\u6216\u81EA\u5B9A\u4E49\u7B5B\u9009\uFF0C\u8BF7\u8C03\u7528 get_convertible_bonds"
+          } : null;
+          return { ok: true, context: { ...ctx, cb, note: ctx.note || "\u5F53\u524D\u9875\u9762\u4E0A\u4E0B\u6587" } };
+        }
+        if (name === "get_stock_analysis") {
+          const code = String(args?.code || env.context?.stock?.code || "").trim();
+          if (!code) return { ok: false, error: "\u5F53\u524D\u9875\u9762\u6CA1\u6709\u6253\u5F00\u80A1\u7968\uFF0C\u8BF7\u63D0\u4F9B\u80A1\u7968\u4EE3\u7801\uFF08\u5982 600519 \u6216 00700\uFF09\u3002" };
+          if (!env.loadStockFn) return { ok: false, error: "\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u52A0\u8F7D\u80A1\u7968\u6570\u636E\u3002" };
+          try {
+            const data = await env.loadStockFn(code);
+            return { ok: true, code, ...summarizeStock(data) };
+          } catch (e) {
+            return { ok: false, code, error: e && e.message ? e.message : String(e) };
+          }
+        }
+        if (name === "get_convertible_bonds") {
+          const limit = Math.min(Math.max(Number(args?.limit) || 15, 1), 50);
+          const argsFilters = {
+            maxDl: args?.maxDoubleLow == null ? 160 : Number(args.maxDoubleLow),
+            maxPrice: args?.maxPrice == null ? 140 : Number(args.maxPrice),
+            minRating: args?.minRating || "all",
+            excludeNear: args?.excludeNear !== false
+          };
+          const stateOwnedOnly = args?.stateOwnedOnly === true;
+          const ctxCb = env.context?.cb;
+          let items = null;
+          let source = "";
+          if (ctxCb && Array.isArray(ctxCb.items) && ctxCb.items.length) {
+            const loaded = ctxCb.loadedFilters || {};
+            const covers = loaded.maxDl == null || argsFilters.maxDl <= Number(loaded.maxDl) && argsFilters.maxPrice <= Number(loaded.maxPrice || 140) && (argsFilters.minRating === "all" || (RATING_RANK[argsFilters.minRating] ?? -1) >= (RATING_RANK[loaded.minRating] ?? -1)) && (!loaded.excludeNear || argsFilters.excludeNear);
+            if (covers) {
+              items = ctxCb.items;
+              source = "page-context";
+            }
+          }
+          if (!items) {
+            if (!env.loadCbListFn) return { ok: false, error: "\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u52A0\u8F7D\u53EF\u8F6C\u503A\u6570\u636E\u3002" };
+            try {
+              const data = await env.loadCbListFn(argsFilters);
+              items = data.items || [];
+              source = "live";
+            } catch (e) {
+              return { ok: false, error: e && e.message ? e.message : String(e) };
+            }
+          }
+          const filtered = filterBonds(items, { ...args, stateOwnedOnly });
+          return {
+            ok: true,
+            source,
+            filters: { ...argsFilters, stateOwnedOnly },
+            totalMatched: filtered.length,
+            returned: Math.min(filtered.length, limit),
+            items: filtered.slice(0, limit).map(compactCbItem)
+          };
+        }
+        if (name === "get_stock_announcements") {
+          if (env.webSearchEnabled === false) return { ok: false, error: "\u7528\u6237\u5DF2\u5173\u95ED\u8054\u7F51\u641C\u7D22\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u4FE1\u606F\u56DE\u7B54\u3002" };
+          const code = String(args?.code || env.context?.stock?.code || "").trim();
+          if (!code) return { ok: false, error: "\u8BF7\u63D0\u4F9B 6 \u4F4D A \u80A1\u4EE3\u7801\uFF0C\u6216\u5148\u6253\u5F00\u4E00\u53EA\u80A1\u7968\u3002" };
+          try {
+            const items = await fetchStockAnnouncements(code, args?.count);
+            return { ok: true, code, count: items.length, items };
+          } catch (e) {
+            return { ok: false, code, error: e && e.message ? e.message : String(e) };
+          }
+        }
+        if (name === "get_financial_news") {
+          if (env.webSearchEnabled === false) return { ok: false, error: "\u7528\u6237\u5DF2\u5173\u95ED\u8054\u7F51\u641C\u7D22\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u4FE1\u606F\u56DE\u7B54\u3002" };
+          const keyword = String(args?.keyword || env.context?.stock?.name || env.context?.stock?.code || "").trim();
+          try {
+            const res = await fetchFastNews(keyword, args?.count);
+            return { ok: true, ...res };
+          } catch (e) {
+            return { ok: false, keyword, error: e && e.message ? e.message : String(e) };
+          }
+        }
+        if (name === "web_search") {
+          if (env.webSearchEnabled === false) return { ok: false, error: "\u7528\u6237\u5DF2\u5173\u95ED\u8054\u7F51\u641C\u7D22\uFF0C\u8BF7\u57FA\u4E8E\u5DF2\u6709\u4FE1\u606F\u56DE\u7B54\u3002" };
+          if (env.webSearchFn) return env.webSearchFn(args?.query, args);
+          return webSearch(args?.query, args);
+        }
+        return { ok: false, error: `\u672A\u77E5\u5DE5\u5177\uFF1A${name}` };
+      }
+      function toolStatusText(name, args) {
+        if (name === "get_page_context") return "\u6B63\u5728\u8BFB\u53D6\u5F53\u524D\u9875\u9762\u6570\u636E\u2026";
+        if (name === "get_stock_analysis") return `\u6B63\u5728\u5206\u6790\u80A1\u7968${args?.code ? ` ${args.code}` : ""}\u2026`;
+        if (name === "get_convertible_bonds") return "\u6B63\u5728\u7B5B\u9009\u53CC\u4F4E\u53EF\u8F6C\u503A\u2026";
+        if (name === "get_stock_announcements") return `\u6B63\u5728\u67E5\u8BE2\u516C\u544A${args?.code ? ` ${args.code}` : ""}\u2026`;
+        if (name === "get_financial_news") return `\u6B63\u5728\u67E5\u8BE2\u8D22\u7ECF\u5FEB\u8BAF${args?.keyword ? `\uFF1A${String(args.keyword).slice(0, 30)}` : ""}\u2026`;
+        if (name === "web_search") return `\u6B63\u5728\u8054\u7F51\u641C\u7D22\uFF1A${String(args?.query || "").slice(0, 40)}\u2026`;
+        return "\u6B63\u5728\u8C03\u7528\u5DE5\u5177\u2026";
+      }
+      async function callDeepSeek({ apiKey, model, messages, tools, timeout = 6e4 }) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const body = {
+            model: model || "deepseek-chat",
+            messages,
+            temperature: 0.35,
+            max_tokens: 1600,
+            stream: false
+          };
+          if (tools && tools.length) {
+            body.tools = tools;
+            body.tool_choice = "auto";
+          }
+          const res = await fetch(DEEPSEEK_URL, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${apiKey}`
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal
+          });
+          const text = await res.text();
+          let data = null;
+          try {
+            data = JSON.parse(text);
+          } catch {
+            data = null;
+          }
+          if (!res.ok) {
+            const msg = data?.error?.message || text.slice(0, 200) || `HTTP ${res.status}`;
+            if (res.status === 401) throw new Error("DeepSeek API Key \u65E0\u6548\u6216\u5DF2\u5931\u6548\uFF0C\u8BF7\u5230\u201CAI \u8BBE\u7F6E\u201D\u4E2D\u68C0\u67E5\u3002");
+            if (res.status === 402) throw new Error("DeepSeek \u8D26\u6237\u4F59\u989D\u4E0D\u8DB3\uFF0C\u8BF7\u5145\u503C\u540E\u518D\u8BD5\u3002");
+            if (res.status === 429) throw new Error("DeepSeek \u8BF7\u6C42\u8FC7\u4E8E\u9891\u7E41\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5\u3002");
+            throw new Error(`DeepSeek \u63A5\u53E3\u9519\u8BEF\uFF1A${msg}`);
+          }
+          if (!data || !Array.isArray(data.choices) || !data.choices.length) {
+            throw new Error("DeepSeek \u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+          }
+          return data;
+        } catch (e) {
+          if (e && e.name === "AbortError") throw new Error("DeepSeek \u8BF7\u6C42\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5\u3002");
+          throw e;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      async function chatWithAgent2({
+        apiKey,
+        model = "deepseek-chat",
+        messages = [],
+        context = null,
+        loadStockFn = null,
+        loadCbListFn = null,
+        webSearchFn = null,
+        enableWebSearch = true,
+        onStatus = null
+      } = {}) {
+        const key = String(apiKey || "").trim();
+        if (!key) throw new Error("\u8BF7\u5148\u5728\u201CAI \u8BBE\u7F6E\u201D\u4E2D\u586B\u5199 DeepSeek API Key\u3002");
+        const history = (Array.isArray(messages) ? messages : []).filter((m) => m && (m.role === "user" || m.role === "assistant") && m.content).slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 4e3) }));
+        if (!history.length) throw new Error("\u8BF7\u8F93\u5165\u95EE\u9898\u3002");
+        const env = { context, loadStockFn, loadCbListFn, webSearchFn, webSearchEnabled: enableWebSearch !== false };
+        const webToolNames = /* @__PURE__ */ new Set(["web_search", "get_stock_announcements", "get_financial_news"]);
+        const activeTools = enableWebSearch === false ? TOOLS.filter((t) => !webToolNames.has(t.function.name)) : TOOLS;
+        const chatMessages = [{ role: "system", content: SYSTEM_PROMPT }, ...history];
+        const toolLog = [];
+        const status = (s) => {
+          try {
+            if (typeof onStatus === "function") onStatus(s);
+          } catch {
+          }
+        };
+        for (let step = 0; step < 4; step++) {
+          status({ stage: "thinking", message: step === 0 ? "\u6B63\u5728\u601D\u8003\u2026" : "\u6B63\u5728\u6574\u7406\u5DE5\u5177\u7ED3\u679C\u2026" });
+          const data2 = await callDeepSeek({ apiKey: key, model, messages: chatMessages, tools: activeTools });
+          const msg2 = data2.choices[0].message || {};
+          const toolCalls = Array.isArray(msg2.tool_calls) ? msg2.tool_calls : [];
+          if (!toolCalls.length) {
+            return {
+              content: String(msg2.content || "").trim() || "\uFF08\u6A21\u578B\u672A\u8FD4\u56DE\u6587\u5B57\u5185\u5BB9\uFF09",
+              toolCalls: toolLog,
+              model: data2.model || model,
+              usage: data2.usage || null
+            };
+          }
+          chatMessages.push({ role: "assistant", content: msg2.content || "", tool_calls: toolCalls });
+          for (const tc of toolCalls) {
+            const name = tc.function?.name || "";
+            let args = {};
+            try {
+              args = JSON.parse(tc.function?.arguments || "{}");
+            } catch {
+              args = {};
+            }
+            status({ stage: "tool", tool: name, message: toolStatusText(name, args) });
+            let result;
+            try {
+              result = await executeTool(name, args, env);
+            } catch (e) {
+              result = { ok: false, error: e && e.message ? e.message : String(e) };
+            }
+            toolLog.push({ name, args, ok: result?.ok !== false });
+            chatMessages.push({
+              role: "tool",
+              tool_call_id: tc.id,
+              content: truncate(JSON.stringify(result))
+            });
+          }
+        }
+        status({ stage: "thinking", message: "\u6B63\u5728\u6C47\u603B\u56DE\u7B54\u2026" });
+        const data = await callDeepSeek({ apiKey: key, model, messages: chatMessages });
+        const msg = data.choices?.[0]?.message || {};
+        return {
+          content: String(msg.content || "").trim() || "\uFF08\u6A21\u578B\u672A\u8FD4\u56DE\u6587\u5B57\u5185\u5BB9\uFF09",
+          toolCalls: toolLog,
+          model: data.model || model,
+          usage: data.usage || null
+        };
+      }
+      module.exports = {
+        SYSTEM_PROMPT,
+        TOOLS,
+        chatWithAgent: chatWithAgent2,
+        executeTool,
+        webSearch,
+        parseBingRss,
+        filterBonds,
+        compactCbItem,
+        summarizeStock,
+        fetchStockAnnouncements,
+        fetchFastNews
+      };
+    }
+  });
+
   // src/web/api-web.js
   var { analyze } = require_strategy();
   var { loadCbList, loadCbRating, loadCbVolatility } = require_convertible();
+  var { chatWithAgent } = require_ai();
   var KLINE_HOST = "https://web.ifzq.gtimg.cn";
   var QUOTE_HOST = "https://qt.gtimg.cn";
   function decodeEscaped(str) {
@@ -1835,6 +2363,25 @@
     async cbVolatility(stockCode) {
       try {
         return { ok: true, data: await loadCbVolatility(stockCode) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async aiChat(payload, onStatus) {
+      try {
+        return {
+          ok: true,
+          data: await chatWithAgent({
+            apiKey: payload?.apiKey,
+            model: payload?.model,
+            messages: payload?.messages,
+            context: payload?.context,
+            enableWebSearch: payload?.webSearch !== false,
+            loadStockFn: loadStock,
+            loadCbListFn: loadCbList,
+            onStatus
+          })
+        };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }

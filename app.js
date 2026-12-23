@@ -1255,6 +1255,44 @@
     });
   }
 
+  // ---------- AI 上下文 ----------
+  window.__ttsAppContext = () => {
+    const d = state.data;
+    if (!d) {
+      return {
+        stock: null,
+        note: '当前还没有查询股票',
+        risk: {
+          capital: Number($('riskCapital')?.value) || null,
+          riskPct: Number($('riskPct')?.value) || null,
+        },
+      };
+    }
+    const a = d.analysis || {};
+    return {
+      stock: d.stock,
+      quote: d.quote,
+      view: state.view === 'weekly' ? '周K线' : '日K线',
+      settings: state.settings ? { ...state.settings } : null,
+      analysis: {
+        params: a.params,
+        status: a.status,
+        weeklyStatus: a.weeklyStatus,
+        elder: a.elder,
+        openPosition: a.openPosition,
+        stats: a.stats,
+        recentSignals: (a.signals || []).slice(-8),
+        recentTrades: (a.trades || []).slice(-5),
+      },
+      recentDailyBars: (d.daily || []).slice(-10),
+      recentWeeklyBars: (d.weekly || []).slice(-5),
+      risk: {
+        capital: Number($('riskCapital')?.value) || null,
+        riskPct: Number($('riskPct')?.value) || null,
+      },
+    };
+  };
+
   // ---------- 启动 ----------
   function init() {
     state.settings = loadSettings();
