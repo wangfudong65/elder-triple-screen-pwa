@@ -2071,10 +2071,944 @@
     }
   });
 
+  // src/backend/bottom.js
+  var require_bottom = __commonJS({
+    "src/backend/bottom.js"(exports, module) {
+      "use strict";
+      var EM_DATA = "https://datacenter-web.eastmoney.com/api/data/v1/get";
+      var TX_INDEX_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,,900,qfq";
+      var DANJUAN_URL = "https://danjuanfunds.com/djapi/index_eva/detail/SH000300";
+      var THRESHOLDS = Object.freeze({
+        guaranteeClear: 255,
+        guaranteeWatch: 265,
+        guaranteeHot: 280,
+        guaranteeExtreme: 222,
+        ratioBuyTurnoverClear: 7,
+        ratioBuyTurnoverHot: 12,
+        balanceDrawdownClear: 18,
+        balanceDrawdownWindow: 250,
+        drainRatioClear: 30,
+        drainRatioExtreme: 25,
+        drainLookbackYears: 3,
+        pePercentileClear: 0.2,
+        balanceWatermarkYears: 3,
+        ratioBalanceMarketClear: 2.3
+      });
+      var STRATEGY_STATS = Object.freeze({
+        policyBottomCount: 4,
+        newLowCount: 3,
+        newLowCasesPct: [7.6, 0.3, 5.3],
+        avgTradingDays: 58,
+        avgDeclinePct: 4.4,
+        typicalDeclinePct: 5,
+        maxDeclinePct: 7.6,
+        videoPbPercentilePct: 13,
+        policyYears: [2008, 2018, 2022, 2024]
+      });
+      var HISTORIC_LOWS = Object.freeze([
+        { date: "2022-04-26", kind: "\u6C47\u7387+\u75AB\u60C5\u5E95", shLow: 2886.43, balanceRatioPct: 2.65, finRatioPct: 5.33, guaranteePct: 235.1, drawdownPct: 19.99 },
+        { date: "2022-10-31", kind: "\u5916\u8D44\u6D41\u51FA\u5E95", shLow: 2893.48, balanceRatioPct: 2.51, finRatioPct: 6.39, guaranteePct: 254, drawdownPct: 17.31 },
+        { date: "2024-02-05", kind: "\u6D41\u52A8\u6027\u5E95", shLow: 2702.19, balanceRatioPct: 2.52, finRatioPct: 5.64, guaranteePct: 222, drawdownPct: 11.61 },
+        { date: "2024-09-13", kind: "\u653F\u7B56\u5E95\u524D\u591C", shLow: 2704.09, balanceRatioPct: 2.27, finRatioPct: 6.81, guaranteePct: 230.8, drawdownPct: 18.03 },
+        { date: "2025-04-07", kind: "\u5173\u7A0E\u51B2\u51FB\u5E95", shLow: 3096.58, balanceRatioPct: 2.58, finRatioPct: 8.2, guaranteePct: 240.5, drawdownPct: 5.01 }
+      ]);
+      var DEFAULT_ANCHOR_DATE = "2026-11-27";
+      function num(v) {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      }
+      function clamp(v, lo, hi) {
+        return Math.min(hi, Math.max(lo, v));
+      }
+      function round(v, digits = 2) {
+        if (v == null || !Number.isFinite(v)) return null;
+        const p = 10 ** digits;
+        return Math.round(v * p) / p;
+      }
+      function addDays(dateStr, days) {
+        const d = /* @__PURE__ */ new Date(`${dateStr}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0, 10);
+      }
+      function isValidDate(s) {
+        return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(`${s}T00:00:00Z`));
+      }
+      async function fetchJson(url, { timeout = 15e3, headers = {} } = {}) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const res = await fetch(url, {
+            headers: { Accept: "application/json, */*", "User-Agent": "Mozilla/5.0", ...headers },
+            signal: controller.signal
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      async function fetchMarginHistory() {
+        const pages = [1, 2];
+        const results = await Promise.allSettled(
+          pages.map(
+            (page) => fetchJson(
+              `${EM_DATA}?reportName=RPTA_WEB_MARGIN_DAILYTRADE&columns=ALL&pageNumber=${page}&pageSize=500&sortColumns=STATISTICS_DATE&sortTypes=-1`,
+              { timeout: 15e3 }
+            )
+          )
+        );
+        const rows = [];
+        for (const res of results) {
+          if (res.status !== "fulfilled") continue;
+          const list = res.value?.result?.data;
+          if (Array.isArray(list)) rows.push(...list);
+        }
+        if (!rows.length) {
+          const firstErr = results.find((r) => r.status === "rejected");
+          throw firstErr?.reason || new Error("\u4E24\u878D\u6570\u636E\u4E3A\u7A7A");
+        }
+        const map = /* @__PURE__ */ new Map();
+        for (const r of rows) {
+          const date = String(r.STATISTICS_DATE || "").slice(0, 10);
+          if (!isValidDate(date)) continue;
+          const finBalance = num(r.FIN_BALANCE);
+          const loanBalance = num(r.LOAN_BALANCE);
+          const marginBalance = num(r.MARGIN_BALANCE) ?? (finBalance != null && loanBalance != null ? finBalance + loanBalance : null);
+          map.set(date, {
+            date,
+            finBalance,
+            loanBalance,
+            marginBalance,
+            finBuyAmt: num(r.FIN_BUY_AMT),
+            loanSellAmt: num(r.LOAN_SELL_AMT),
+            marginTradeAmt: num(r.MARGIN_TRADE_AMT),
+            tradeAmtRatio: num(r.TRADE_AMT_RATIO),
+            guarantee: num(r.AVG_GUARANTEE_RATIO),
+            guaranteeTotal: num(r.TOTAL_GUARANTEE),
+            balanceRatio: num(r.BALANCE_RATIO),
+            sciClose: num(r.SCI_CLOSE_PRICE)
+          });
+        }
+        return Array.from(map.values()).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+      }
+      async function fetchIndexHistory() {
+        const json = await fetchJson(TX_INDEX_URL, { timeout: 15e3, headers: { Referer: "https://gu.qq.com/" } });
+        const node = json?.data?.sh000001;
+        if (!node) throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u4E3A\u7A7A");
+        const raw = node.qfqday || node.day || node.qfq_kline || node.kline || [];
+        const rows = [];
+        for (const row of raw) {
+          if (!Array.isArray(row) || row.length < 6) continue;
+          const date = String(row[0]);
+          if (!isValidDate(date)) continue;
+          const open = num(row[1]);
+          const close = num(row[2]);
+          const high = num(row[3]);
+          const low = num(row[4]);
+          const volume = num(row[5]);
+          if (close == null) continue;
+          rows.push({ date, open, close, high, low, volume });
+        }
+        rows.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+        if (!rows.length) throw new Error("\u4E0A\u8BC1\u6307\u6570\u884C\u60C5\u89E3\u6790\u5931\u8D25");
+        return rows;
+      }
+      async function fetchBondYield() {
+        const json = await fetchJson(
+          `${EM_DATA}?reportName=RPTA_WEB_TREASURYYIELD&columns=ALL&pageNumber=1&pageSize=40&sortColumns=SOLAR_DATE&sortTypes=-1`,
+          { timeout: 15e3 }
+        );
+        const list = json?.result?.data;
+        if (!Array.isArray(list) || !list.length) throw new Error("\u56FD\u503A\u6536\u76CA\u7387\u6570\u636E\u4E3A\u7A7A");
+        const rows = list.map((r) => ({
+          date: String(r.SOLAR_DATE || "").slice(0, 10),
+          cn10: num(r.EMM00166466),
+          cn2: num(r.EMM00588704),
+          us10: num(r.EMG00001310),
+          us2: num(r.EMG00001306)
+        })).filter((r) => isValidDate(r.date)).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+        if (!rows.length) throw new Error("\u56FD\u503A\u6536\u76CA\u7387\u89E3\u6790\u5931\u8D25");
+        return rows;
+      }
+      async function fetchValuation() {
+        const direct = () => fetchJson(DANJUAN_URL, { timeout: 7e3 });
+        const proxies = [
+          `https://api.allorigins.win/raw?url=${encodeURIComponent(DANJUAN_URL)}`,
+          `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(DANJUAN_URL)}`
+        ];
+        const parse = (json) => {
+          const data = json?.data || {};
+          const pe = num(data.pe);
+          if (pe == null) throw new Error("\u4F30\u503C\u6570\u636E\u4E3A\u7A7A");
+          return {
+            date: data.date || null,
+            pe,
+            pb: num(data.pb),
+            pePercentile: num(data.pe_percentile),
+            pbPercentile: num(data.pb_percentile),
+            dividendYield: num(data.yeild),
+            roe: num(data.roe)
+          };
+        };
+        try {
+          return parse(await direct());
+        } catch (directErr) {
+          if (typeof window === "undefined") throw directErr;
+          const proxyFns = proxies.map(async (url) => {
+            const res = await fetch(url, { signal: AbortSignal.timeout(8e3) });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return parse(await res.json());
+          });
+          try {
+            return await Promise.any(proxyFns);
+          } catch {
+            throw directErr;
+          }
+        }
+      }
+      function rowTurnover(r) {
+        if (!r) return null;
+        if (r.marginTradeAmt != null && r.tradeAmtRatio != null && r.tradeAmtRatio > 0) {
+          return r.marginTradeAmt / (r.tradeAmtRatio / 100);
+        }
+        return null;
+      }
+      function rowFinRatio(r) {
+        if (!r || r.finBuyAmt == null) return null;
+        const turnover = rowTurnover(r);
+        return turnover && turnover > 0 ? r.finBuyAmt / turnover * 100 : null;
+      }
+      function buildDrawdownSeries(rows, window2 = THRESHOLDS.balanceDrawdownWindow) {
+        const out = /* @__PURE__ */ new Map();
+        for (let i = 0; i < rows.length; i++) {
+          const start = Math.max(0, i - window2 + 1);
+          let peak = null;
+          let peakDate = null;
+          for (let j = start; j <= i; j++) {
+            const v = rows[j].marginBalance;
+            if (v != null && (peak == null || v > peak)) {
+              peak = v;
+              peakDate = rows[j].date;
+            }
+          }
+          const bal = rows[i].marginBalance;
+          const drawdown = peak && bal != null ? (peak - bal) / peak * 100 : null;
+          out.set(rows[i].date, { peak, peakDate, drawdown });
+        }
+        return out;
+      }
+      function computeMA(rows, period = 20) {
+        const out = new Array(rows.length).fill(null);
+        let sum = 0;
+        for (let i = 0; i < rows.length; i++) {
+          sum += rows[i].close;
+          if (i >= period) sum -= rows[i - period].close;
+          if (i >= period - 1) out[i] = sum / period;
+        }
+        return out;
+      }
+      function buildMarginReport({ marginRows, indexRows, valuation, bond }) {
+        const mrows = Array.isArray(marginRows) ? marginRows.slice().sort((a, b) => a.date < b.date ? -1 : 1) : [];
+        const irows = Array.isArray(indexRows) ? indexRows.slice().sort((a, b) => a.date < b.date ? -1 : 1) : [];
+        const latestMargin = mrows[mrows.length - 1] || null;
+        const latestIndex = irows[irows.length - 1] || null;
+        const asof = latestIndex?.date || latestMargin?.date || null;
+        const marginByDate = new Map(mrows.map((r) => [r.date, r]));
+        const ddSeries = buildDrawdownSeries(mrows);
+        const balanceTotal = latestMargin?.marginBalance ?? null;
+        const guar = latestMargin?.guarantee ?? null;
+        const finRatio = rowFinRatio(latestMargin);
+        const turnover = rowTurnover(latestMargin);
+        const ddLatest = latestMargin ? ddSeries.get(latestMargin.date) : null;
+        const drawdown = ddLatest?.drawdown ?? null;
+        const peakBalance = ddLatest?.peak ?? null;
+        const peakDate = ddLatest?.peakDate ?? null;
+        let watermark = null;
+        if (mrows.length && balanceTotal != null && asof) {
+          const cutoff = addDays(asof, -Math.floor(365.25 * THRESHOLDS.balanceWatermarkYears));
+          const windowRows = mrows.filter((r) => r.date >= cutoff && r.marginBalance != null);
+          if (windowRows.length) {
+            let lowRow = windowRows[0];
+            for (const r of windowRows) {
+              if (r.marginBalance < lowRow.marginBalance) lowRow = r;
+            }
+            if (lowRow.marginBalance) {
+              watermark = {
+                low: lowRow.marginBalance,
+                lowDate: lowRow.date,
+                multiple: balanceTotal / lowRow.marginBalance
+              };
+            }
+          }
+        }
+        let indexMetrics = null;
+        if (latestIndex && latestIndex.volume != null) {
+          const cutoff = addDays(asof, -Math.floor(365.25 * THRESHOLDS.drainLookbackYears));
+          let windowRows = irows.filter((r) => r.date >= cutoff && r.volume != null);
+          if (!windowRows.length) windowRows = irows.slice(-750);
+          let peakVolRow = windowRows[0];
+          for (const r of windowRows) {
+            if (r.volume > peakVolRow.volume) peakVolRow = r;
+          }
+          const drainRatio = peakVolRow.volume ? latestIndex.volume / peakVolRow.volume * 100 : null;
+          indexMetrics = {
+            date: latestIndex.date,
+            close: latestIndex.close,
+            volume: latestIndex.volume,
+            peakVolume: peakVolRow.volume,
+            peakVolumeDate: peakVolRow.date,
+            drainRatio
+          };
+        }
+        const pe = valuation?.pe ?? null;
+        const pePercentile = valuation?.pePercentile ?? null;
+        const pb = valuation?.pb ?? null;
+        const pbPercentile = valuation?.pbPercentile ?? null;
+        const dividendYield = valuation?.dividendYield ?? null;
+        const latestBond = bond?.latest || null;
+        const cn10 = latestBond?.cn10 ?? null;
+        const us10 = latestBond?.us10 ?? null;
+        const us2 = latestBond?.us2 ?? null;
+        const cn10Change20 = bond?.cn10Change20 ?? null;
+        const erp = pe && pe > 0 && cn10 != null ? 100 / pe - cn10 : null;
+        const mainHit = finRatio != null && finRatio < THRESHOLDS.ratioBuyTurnoverClear || guar != null && guar <= THRESHOLDS.guaranteeClear;
+        const signals = [];
+        if (guar == null) {
+          signals.push({
+            key: "guarantee",
+            name: "\u5E73\u5747\u7EF4\u6301\u62C5\u4FDD\u6BD4\u4F8B",
+            value: "N/A",
+            valueNum: null,
+            threshold: `\u2264${THRESHOLDS.guaranteeClear}%\uFF08\u9884\u8B66\u533A \u2264${THRESHOLDS.guaranteeWatch}%\uFF0C\u6781\u7AEF ${THRESHOLDS.guaranteeExtreme}%\uFF09`,
+            triggered: null,
+            note: "\u6570\u636E\u7F3A\u5931"
+          });
+        } else {
+          signals.push({
+            key: "guarantee",
+            name: "\u5E73\u5747\u7EF4\u6301\u62C5\u4FDD\u6BD4\u4F8B",
+            value: `${guar.toFixed(1)}%`,
+            valueNum: round(guar, 2),
+            threshold: `\u2264${THRESHOLDS.guaranteeClear}%\uFF08\u9884\u8B66\u533A \u2264${THRESHOLDS.guaranteeWatch}%\uFF0C\u6781\u7AEF ${THRESHOLDS.guaranteeExtreme}%\uFF09`,
+            triggered: guar <= THRESHOLDS.guaranteeClear,
+            note: "\u6821\u51C6: \u4F4E\u70B9\u4E2D\u4F4D 260.8% / \u9AD8\u70B9\u4E2D\u4F4D 281.7%"
+          });
+        }
+        if (finRatio == null) {
+          signals.push({
+            key: "finRatio",
+            name: "\u878D\u8D44\u4E70\u5165\u989D/\u5168A\u6210\u4EA4\u989D",
+            value: "N/A",
+            valueNum: null,
+            threshold: `<${THRESHOLDS.ratioBuyTurnoverClear}%\uFF08\u8FC7\u70ED >${THRESHOLDS.ratioBuyTurnoverHot}%\uFF09`,
+            triggered: null,
+            note: "\u6570\u636E\u7F3A\u5931"
+          });
+        } else {
+          signals.push({
+            key: "finRatio",
+            name: "\u878D\u8D44\u4E70\u5165\u989D/\u5168A\u6210\u4EA4\u989D",
+            value: `${finRatio.toFixed(2)}%`,
+            valueNum: round(finRatio, 2),
+            threshold: `<${THRESHOLDS.ratioBuyTurnoverClear}%\uFF08\u8FC7\u70ED >${THRESHOLDS.ratioBuyTurnoverHot}%\uFF09`,
+            triggered: finRatio < THRESHOLDS.ratioBuyTurnoverClear,
+            note: `\u878D\u8D44\u4E70\u5165\u989D ${latestMargin.finBuyAmt.toFixed(0)} \u4EBF / \u4F30\u7B97\u6210\u4EA4\u989D ${turnover.toFixed(0)} \u4EBF\uFF08\u4E1C\u8D22\u4E24\u878D\u4EA4\u6613\u5360\u6BD4\u53CD\u63A8\uFF09`
+          });
+        }
+        if (drawdown == null) {
+          signals.push({
+            key: "drawdown",
+            name: "\u4E24\u878D\u4F59\u989D\u81EA\u9AD8\u70B9\u56DE\u64A4",
+            value: "N/A",
+            valueNum: null,
+            threshold: `\u2265${THRESHOLDS.balanceDrawdownClear}%`,
+            triggered: null,
+            note: "\u6570\u636E\u7F3A\u5931"
+          });
+        } else {
+          signals.push({
+            key: "drawdown",
+            name: "\u4E24\u878D\u4F59\u989D\u81EA\u9AD8\u70B9\u56DE\u64A4",
+            value: `${drawdown.toFixed(2)}%`,
+            valueNum: round(drawdown, 2),
+            threshold: `\u2265${THRESHOLDS.balanceDrawdownClear}%`,
+            triggered: drawdown >= THRESHOLDS.balanceDrawdownClear,
+            note: `\u9AD8\u70B9 ${peakBalance.toFixed(0)} \u4EBF\uFF08${peakDate}\uFF09\u2192 \u73B0 ${balanceTotal.toFixed(0)} \u4EBF`
+          });
+        }
+        const drain = indexMetrics?.drainRatio ?? null;
+        if (drain == null) {
+          signals.push({
+            key: "drainRatio",
+            name: "\u4E0A\u8BC1\u6210\u4EA4\u91CF/\u8FD13\u5E74\u5929\u91CF",
+            value: "N/A",
+            valueNum: null,
+            threshold: `\u2264${THRESHOLDS.drainRatioClear}%\uFF08\u5730\u91CF ${THRESHOLDS.drainRatioExtreme}%\uFF09`,
+            triggered: null,
+            note: "\u6570\u636E\u7F3A\u5931"
+          });
+        } else {
+          signals.push({
+            key: "drainRatio",
+            name: "\u4E0A\u8BC1\u6210\u4EA4\u91CF/\u8FD13\u5E74\u5929\u91CF",
+            value: `${drain.toFixed(1)}%`,
+            valueNum: round(drain, 2),
+            threshold: `\u2264${THRESHOLDS.drainRatioClear}%\uFF08\u5730\u91CF ${THRESHOLDS.drainRatioExtreme}%\uFF09`,
+            triggered: drain <= THRESHOLDS.drainRatioClear,
+            note: `\u5929\u91CF\u57FA\u51C6 ${indexMetrics.peakVolumeDate}\uFF08\u6210\u4EA4\u91CF\u53E3\u5F84\uFF09`
+          });
+        }
+        if (pePercentile == null) {
+          signals.push({
+            key: "pePercentile",
+            name: "\u6CAA\u6DF1300 PE \u8FD110\u5E74\u5206\u4F4D",
+            value: "N/A",
+            valueNum: null,
+            threshold: `\u2264${Math.round(THRESHOLDS.pePercentileClear * 100)}%`,
+            triggered: null,
+            note: valuation ? "\u5206\u4F4D\u6570\u636E\u7F3A\u5931" : "\u4F30\u503C\u6570\u636E\u4E0D\u53EF\u7528\uFF08\u53EF\u80FD\u53D7\u8DE8\u57DF\u9650\u5236\uFF09"
+          });
+        } else {
+          const note = erp != null ? `ERP ${erp.toFixed(2)}%\uFF08\u2248${Math.round((1 - pePercentile) * 100)}% \u5206\u4F4D\uFF09` : "";
+          signals.push({
+            key: "pePercentile",
+            name: "\u6CAA\u6DF1300 PE \u8FD110\u5E74\u5206\u4F4D",
+            value: `${(pePercentile * 100).toFixed(1)}%`,
+            valueNum: round(pePercentile * 100, 2),
+            threshold: `\u2264${Math.round(THRESHOLDS.pePercentileClear * 100)}%`,
+            triggered: pePercentile <= THRESHOLDS.pePercentileClear,
+            note
+          });
+        }
+        let zone = "\u4E2D\u95F4\u533A";
+        let zoneAdvice = "\u6760\u6746\u672A\u51FA\u6E05\uFF1A\u6301\u6709\u7EA2\u5229\u8D44\u4EA7\u5403\u80A1\u606F\uFF0C\u7B49\u5F85\u4FE1\u53F7\u3002";
+        if (guar == null && finRatio == null) {
+          zone = "\u6570\u636E\u4E0D\u8DB3";
+          zoneAdvice = "\u62C5\u4FDD\u6BD4\u4F8B\u4E0E\u878D\u8D44\u5360\u6BD4\u6570\u636E\u5747\u7F3A\u5931\uFF0C\u65E0\u6CD5\u5224\u5B9A\u533A\u57DF\u3002";
+        } else if (guar != null && guar >= THRESHOLDS.guaranteeHot) {
+          zone = "\u8FC7\u70ED\u533A";
+          zoneAdvice = "\u6760\u6746\u8FC7\u70ED\uFF08\u62C5\u4FDD\u6BD4\u4F8B\u9AD8\u4F4D=\u52A0\u6760\u6746\u610F\u613F\u5F3A\uFF09\uFF1A\u51CF\u4ED3\u9AD8\u03B2\uFF0C\u52A0\u4ED3\u6536\u606F\u4ED3\u3002";
+        } else if (mainHit) {
+          zone = "\u51FA\u6E05\u533A";
+          zoneAdvice = `\u4E3B\u89E6\u53D1\u6761\u4EF6\u5DF2\u6EE1\u8DB3\uFF08${THRESHOLDS.ratioBuyTurnoverClear}% \u878D\u8D44\u5360\u6BD4\u7EBF / ${THRESHOLDS.guaranteeClear}% \u62C5\u4FDD\u6BD4\u4F8B\u7EBF\uFF09\uFF1A\u53EF\u5F00\u59CB\u5B9A\u6295\u7EA2\u5229/\u5BBD\u57FA\uFF0C\u5206\u6279\u4E0D\u68AD\u54C8\u3002`;
+        } else if (guar != null && guar <= THRESHOLDS.guaranteeWatch) {
+          zone = "\u9884\u8B66\u533A";
+          zoneAdvice = `\u6760\u6746\u63A5\u8FD1\u51FA\u6E05\uFF1A\u53EF\u5C0F\u989D\u5B9A\u6295\uFF0C\u7B49\u62C5\u4FDD\u6BD4\u4F8B\u8DCC\u7834 ${THRESHOLDS.guaranteeClear}% \u6216\u878D\u8D44\u5360\u6BD4\u8DCC\u7834 ${THRESHOLDS.ratioBuyTurnoverClear}% \u518D\u52A0\u7801\u3002`;
+        }
+        const triggeredCount = signals.filter((s) => s.triggered === true).length;
+        const knownCount = signals.filter((s) => s.triggered !== null).length;
+        const tag = mainHit ? "\u4E3B\u89E6\u53D1\u5DF2\u6EE1\u8DB3" : "\u4E3B\u89E6\u53D1\u672A\u6EE1\u8DB3";
+        let conclusion = "\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u5224\u5B9A";
+        if (knownCount) {
+          if (triggeredCount >= 4) conclusion = `\u4E94\u4FE1\u53F7\u5171\u632F ${triggeredCount}/${knownCount} \u2192 \u53EF\u786E\u8BA4\u7684\u9636\u6BB5\u6027\u5E95\u90E8\u533A\u57DF\uFF08${tag}\uFF09`;
+          else if (triggeredCount >= 2) conclusion = `\u4E94\u4FE1\u53F7\u5171\u632F ${triggeredCount}/${knownCount} \u2192 \u63A5\u8FD1\u5E95\u90E8\uFF0C\u4ECD\u9700\u7B49\u5F85\uFF08${tag}\uFF09`;
+          else conclusion = `\u4E94\u4FE1\u53F7\u5171\u632F ${triggeredCount}/${knownCount} \u2192 \u672A\u51FA\u73B0\u5E95\u90E8\u7279\u5F81\uFF08${tag}\uFF09`;
+        }
+        const trend = buildMarginTrend({ irows, mrows, marginByDate, ddSeries, asof, peakVolume: indexMetrics?.peakVolume });
+        const marginDateLag = latestIndex && latestMargin && latestMargin.date < latestIndex.date;
+        return {
+          asof,
+          zone,
+          mainHit,
+          zoneAdvice,
+          conclusion,
+          advice: `${zoneAdvice}
+${conclusion}`,
+          signals,
+          triggeredCount,
+          knownCount,
+          trend,
+          historicLows: HISTORIC_LOWS,
+          thresholds: THRESHOLDS,
+          metrics: {
+            marginDate: latestMargin?.date ?? null,
+            marginDateLag,
+            indexDate: latestIndex?.date ?? null,
+            finBalance: latestMargin?.finBalance ?? null,
+            loanBalance: latestMargin?.loanBalance ?? null,
+            marginBalance: balanceTotal,
+            finBuyAmt: latestMargin?.finBuyAmt ?? null,
+            turnover: round(turnover, 2),
+            guarantee: round(guar, 2),
+            guaranteeGapClear: guar != null ? round(guar - THRESHOLDS.guaranteeClear, 2) : null,
+            guaranteeGapWatch: guar != null ? round(guar - THRESHOLDS.guaranteeWatch, 2) : null,
+            finRatio: round(finRatio, 2),
+            peakBalance: round(peakBalance, 2),
+            peakDate,
+            drawdown: round(drawdown, 2),
+            watermark,
+            balanceRatio: latestMargin?.balanceRatio ?? null,
+            indexClose: latestIndex?.close ?? null,
+            indexVolume: latestIndex?.volume ?? null,
+            peakVolume: indexMetrics?.peakVolume ?? null,
+            peakVolumeDate: indexMetrics?.peakVolumeDate ?? null,
+            drainRatio: round(drain, 2),
+            pe,
+            pePercentile,
+            pb,
+            pbPercentile,
+            dividendYield,
+            erp: round(erp, 2),
+            cn10y: cn10,
+            cn10Change20: round(cn10Change20, 3),
+            us10y: us10,
+            us2y: us2,
+            spread: us10 != null && cn10 != null ? round(us10 - cn10, 2) : null,
+            bondDate: latestBond?.date ?? null,
+            valuationDate: valuation?.date ?? null
+          },
+          dataNotes: [
+            "\u4E24\u878D\u4F59\u989D\u3001\u62C5\u4FDD\u6BD4\u4F8B\u3001\u878D\u8D44\u4E70\u5165\u989D\u6765\u81EA\u4E1C\u65B9\u8D22\u5BCC\u6570\u636E\u4E2D\u5FC3\u4E24\u878D\u8D26\u6237\u7EDF\u8BA1\uFF08\u5168\u5E02\u573A\u62A5\u9001\u53E3\u5F84\uFF09\u3002",
+            "\u6210\u4EA4\u989D\u7531\u300C\u878D\u8D44\u878D\u5238\u4EA4\u6613\u989D \xF7 \u4E24\u878D\u4EA4\u6613\u989D\u5360\u6BD4\u300D\u53CD\u63A8\uFF0C\u4E0E\u4EA4\u6613\u6240\u80A1\u7968\u6210\u4EA4\u989D\u53E3\u5F84\u7565\u6709\u5DEE\u5F02\u3002",
+            "\u4E0A\u8BC1\u6210\u4EA4\u91CF\u6765\u81EA\u817E\u8BAF\u884C\u60C5\uFF1B\u6CAA\u6DF1300 PE/PB \u5206\u4F4D\u6765\u81EA\u86CB\u5377\uFF08PWA \u7AEF\u53D7\u8DE8\u57DF\u9650\u5236\u65F6\u53EF\u80FD\u4E0D\u53EF\u7528\uFF09\u3002",
+            "\u4E24\u878D\u4E3A\u540C\u6B65/\u6EDE\u540E\u6307\u6807\uFF0C\u5E95\u90E8\u5E38\u89C1\u300C\u5148\u89C1\u6307\u6570\u5E95\u3001\u540E\u89C1\u4E24\u878D\u5E95\u300D\uFF1B\u9608\u503C\u57FA\u4E8E 2022-2026 \u6837\u672C\u6821\u51C6\uFF0C\u52FF\u673A\u68B0\u5957\u7528\u3002"
+          ]
+        };
+      }
+      function buildMarginTrend({ irows, mrows, marginByDate, ddSeries, asof, peakVolume }) {
+        const last20 = irows.slice(-20);
+        const rows = last20.map((ix) => {
+          const m = marginByDate.get(ix.date);
+          return {
+            date: ix.date,
+            shClose: ix.close,
+            marginBalance: m?.marginBalance ?? null,
+            guarantee: m?.guarantee ?? null,
+            finRatio: m ? round(rowFinRatio(m), 2) : null,
+            drawdown: m ? round(ddSeries.get(m.date)?.drawdown, 2) : null,
+            drainRatio: peakVolume && ix.volume != null ? round(ix.volume / peakVolume * 100, 2) : null
+          };
+        });
+        const defs = [
+          { key: "guarantee", label: "\u5E73\u5747\u7EF4\u6301\u62C5\u4FDD\u6BD4\u4F8B", threshold: THRESHOLDS.guaranteeClear, dir: "down" },
+          { key: "finRatio", label: "\u878D\u8D44\u4E70\u5165\u989D/\u5168A\u6210\u4EA4\u989D", threshold: THRESHOLDS.ratioBuyTurnoverClear, dir: "down" },
+          { key: "drawdown", label: "\u4E24\u878D\u4F59\u989D\u81EA250\u65E5\u9AD8\u70B9\u56DE\u64A4", threshold: THRESHOLDS.balanceDrawdownClear, dir: "up" },
+          { key: "drainRatio", label: "\u4E0A\u8BC1\u6210\u4EA4\u91CF/\u8FD13\u5E74\u5929\u91CF", threshold: THRESHOLDS.drainRatioClear, dir: "down" }
+        ];
+        const etas = [];
+        const extrapolation = defs.map((def) => {
+          const pts = rows.filter((r) => r[def.key] != null);
+          const base = {
+            key: def.key,
+            label: def.label,
+            threshold: def.threshold,
+            dir: def.dir,
+            last: pts.length ? pts[pts.length - 1][def.key] : null,
+            slope5: null,
+            slope20: null,
+            etaDays: null,
+            etaDate: null,
+            status: "\u6570\u636E\u4E0D\u8DB3",
+            reached: false
+          };
+          if (pts.length < 3) return base;
+          const slopeOf = (subset) => {
+            const steps = subset.length - 1;
+            return steps ? (subset[subset.length - 1][def.key] - subset[0][def.key]) / steps : 0;
+          };
+          const slope5 = slopeOf(pts.slice(-6));
+          const slope20 = slopeOf(pts);
+          const last = pts[pts.length - 1][def.key];
+          const reached = def.dir === "down" ? last <= def.threshold : last >= def.threshold;
+          base.slope5 = round(slope5, 3);
+          base.slope20 = round(slope20, 3);
+          base.last = round(last, 2);
+          if (reached) {
+            base.reached = true;
+            base.status = "\u5DF2\u89E6\u53D1";
+            return base;
+          }
+          const gap = def.threshold - last;
+          if (Math.abs(slope20) < 1e-9 || gap / slope20 <= 0) {
+            base.status = def.dir === "down" ? "\u8D8B\u52BF\u5411\u4E0A" : "\u8D8B\u52BF\u5411\u4E0B";
+            return base;
+          }
+          const nDays = gap / slope20;
+          const calDays = Math.floor(nDays * 7 / 5) + 1;
+          const target = addDays(asof, calDays);
+          base.etaDays = Math.round(nDays);
+          base.etaDate = target;
+          base.status = nDays < 1 ? "\u4E0D\u8DB3 1 \u4E2A\u4EA4\u6613\u65E5" : `\u7EA6 ${Math.round(nDays)} \u4E2A\u4EA4\u6613\u65E5`;
+          etas.push({ days: nDays, label: def.label, date: target });
+          return base;
+        });
+        let conclusion = "\u5F53\u524D\u6240\u6709\u6307\u6807\u5747\u672A\u5F62\u6210\u5411\u51FA\u6E05\u7EBF\u7684\u6301\u7EED\u56DE\u843D\uFF0C\u65E0\u6CD5\u5916\u63A8\u89E6\u8FBE\u65F6\u95F4\u3002";
+        let note = "";
+        if (etas.length) {
+          etas.sort((a, b) => a.days - b.days);
+          const fast = etas[0];
+          const slow = etas[etas.length - 1];
+          const fmtDays = (d) => d < 1 ? "\u4E0D\u8DB3 1 \u4E2A\u4EA4\u6613\u65E5" : `\u7EA6 ${Math.round(d)} \u4E2A\u4EA4\u6613\u65E5`;
+          if (etas.length === 1) {
+            conclusion = `\u6309\u8FD1 20 \u65E5\u7684\u5E73\u5747\u56DE\u843D\u901F\u5EA6\uFF0C\u6700\u5FEB\u89E6\u8FBE\u300C${fast.label}\u300D${fmtDays(fast.days)}\uFF08${fast.date}\uFF09\u3002`;
+            note = "\u4EC5\u4E00\u4E2A\u6307\u6807\u5F62\u6210\u6301\u7EED\u5355\u5411\u56DE\u843D\uFF0C\u5176\u4F59\u6307\u6807\u5904\u4E8E\u9707\u8361\u6216\u53CD\u5411\uFF1B\u4E0D\u8981\u628A\u5B83\u5F53\u6210\u300C\u4E94\u4FE1\u53F7\u5171\u632F\u65F6\u95F4\u300D\uFF0C\u53EA\u80FD\u5F53\u4F5C\u5355\u4E00\u7EF4\u5EA6\u8FDB\u5EA6\u6761\u3002";
+          } else {
+            conclusion = `\u6309\u8FD1 20 \u65E5\u7684\u5E73\u5747\u56DE\u843D\u901F\u5EA6\uFF0C\u6700\u5FEB\u89E6\u8FBE\u300C${fast.label}\u300D${fmtDays(fast.days)}\uFF08${fast.date}\uFF09\uFF1B\u6700\u6162\u300C${slow.label}\u300D${fmtDays(slow.days)}\uFF08${slow.date}\uFF09\u3002`;
+          }
+        }
+        return {
+          asof,
+          rows,
+          extrapolation,
+          conclusion,
+          note,
+          caveat: "\u5916\u63A8\u662F\u628A\u5F53\u524D\u901F\u5EA6\u7EBF\u6027\u62C9\u957F\u7684\u60C5\u666F\u503C\uFF0C\u4E0D\u662F\u65E5\u671F\u9884\u6D4B\uFF1B\u51FA\u6E05\u8FC7\u7A0B\u5E76\u975E\u5300\u901F\uFF0C\u4E0B\u8DCC\u52A0\u901F\u65F6\u4E24\u878D\u56DE\u843D\u8FDC\u5FEB\u4E8E\u7EBF\u6027\u5916\u63A8\uFF0C\u6A2A\u76D8\u65F6\u53EF\u80FD\u957F\u671F\u505C\u6EDE\u3002\u5EFA\u8BAE\u6BCF 3-5 \u4E2A\u4EA4\u6613\u65E5\u91CD\u770B\u4E00\u6B21\uFF0C\u91CD\u70B9\u770B\u300C\u8FD15\u65E5\u300D\u662F\u5426\u6BD4\u300C\u8FD120\u65E5\u300D\u653E\u5927\u3002"
+        };
+      }
+      function buildStrategyReport({ indexRows, marginReport, bond, valuation, anchorDate, catalysts }) {
+        const irows = Array.isArray(indexRows) ? indexRows.slice().sort((a, b) => a.date < b.date ? -1 : 1) : [];
+        const latest = irows[irows.length - 1] || null;
+        const ma20 = computeMA(irows, 20);
+        const requestedAnchor = isValidDate(anchorDate) ? anchorDate : DEFAULT_ANCHOR_DATE;
+        let anchorIdx = -1;
+        for (let i = irows.length - 1; i >= 0; i--) {
+          if (irows[i].date <= requestedAnchor) {
+            anchorIdx = i;
+            break;
+          }
+        }
+        const anchorRow = anchorIdx >= 0 ? irows[anchorIdx] : null;
+        const anchorFound = !!anchorRow && irows.length - 1 - anchorIdx <= 750;
+        const anchorActual = anchorRow?.date ?? null;
+        const anchorClose = anchorRow?.close ?? null;
+        let tradingDays = null;
+        let calendarDays = null;
+        let maxDrawdownPct = null;
+        let minCloseSinceAnchor = null;
+        let minCloseDate = null;
+        let currentChangePct = null;
+        if (anchorFound) {
+          tradingDays = irows.length - 1 - anchorIdx;
+          calendarDays = Math.round((Date.parse(`${latest.date}T00:00:00Z`) - Date.parse(`${anchorActual}T00:00:00Z`)) / 864e5);
+          const since = irows.slice(anchorIdx);
+          let minRow = since[0];
+          for (const r of since) {
+            if (r.close < minRow.close) minRow = r;
+          }
+          minCloseSinceAnchor = minRow.close;
+          minCloseDate = minRow.date;
+          maxDrawdownPct = anchorClose ? (anchorClose - minRow.close) / anchorClose * 100 : null;
+          currentChangePct = anchorClose ? (latest.close - anchorClose) / anchorClose * 100 : null;
+        }
+        const latestMa20 = latest ? ma20[ma20.length - 1] : null;
+        const prev5Ma20 = ma20.length >= 6 ? ma20[ma20.length - 6] : null;
+        const ma20Slope5 = latestMa20 != null && prev5Ma20 != null ? latestMa20 - prev5Ma20 : null;
+        const aboveMa20 = latest && latestMa20 != null ? latest.close > latestMa20 : null;
+        const ma20Rising = ma20Slope5 != null ? ma20Slope5 > 0 : null;
+        const techStable = aboveMa20 != null && ma20Rising != null ? aboveMa20 && ma20Rising : null;
+        const pePercentile = valuation?.pePercentile ?? null;
+        const pbPercentile = valuation?.pbPercentile ?? null;
+        const peLow = pePercentile != null ? pePercentile <= 0.3 : null;
+        const pbLow = pbPercentile != null ? pbPercentile <= 0.2 : null;
+        const valuationLow = peLow == null && pbLow == null ? null : !!(peLow || pbLow);
+        const latestBond = bond?.latest || null;
+        const cn10 = latestBond?.cn10 ?? null;
+        const cn10Change20 = bond?.cn10Change20 ?? null;
+        const us10 = latestBond?.us10 ?? null;
+        const us2 = latestBond?.us2 ?? null;
+        const liquidityEasing = cn10Change20 != null ? cn10Change20 < 0 : null;
+        const cat = catalysts && typeof catalysts === "object" ? catalysts : {};
+        const rrrCut = !!cat.rrrCut;
+        const rateCut = !!cat.rateCut;
+        const policyEasing = rrrCut || rateCut;
+        const marginClear = marginReport ? marginReport.mainHit || marginReport.zone === "\u51FA\u6E05\u533A" : null;
+        const marginZone = marginReport?.zone ?? null;
+        const drainRatio = marginReport?.metrics?.drainRatio ?? null;
+        const marginGuarantee = marginReport?.metrics?.guarantee ?? null;
+        const marginFinRatio = marginReport?.metrics?.finRatio ?? null;
+        const timeProgress = anchorFound ? clamp(tradingDays / STRATEGY_STATS.avgTradingDays * 100, 0, 100) : null;
+        const spaceProgress = anchorFound && maxDrawdownPct != null ? clamp(maxDrawdownPct / STRATEGY_STATS.typicalDeclinePct * 100, 0, 100) : null;
+        const marginProgress = marginZone === "\u51FA\u6E05\u533A" ? 100 : marginZone === "\u9884\u8B66\u533A" ? 65 : marginZone === "\u4E2D\u95F4\u533A" ? 35 : marginZone === "\u8FC7\u70ED\u533A" ? 0 : 0;
+        const breakScore = anchorFound && timeProgress != null && spaceProgress != null ? Math.round(0.4 * timeProgress + 0.4 * spaceProgress + 0.2 * marginProgress) : null;
+        const breakConditions = [
+          {
+            key: "time",
+            name: "\u65F6\u95F4\u7A97\u53E3",
+            met: tradingDays != null ? tradingDays >= STRATEGY_STATS.avgTradingDays : null,
+            value: tradingDays != null ? `${tradingDays} \u4E2A\u4EA4\u6613\u65E5` : "\u2014",
+            target: `${STRATEGY_STATS.avgTradingDays} \u4E2A\u4EA4\u6613\u65E5`,
+            note: anchorFound ? `\u653F\u7B56\u5E95\uFF08${anchorActual}\uFF09\u540E ${tradingDays} \u4E2A\u4EA4\u6613\u65E5\uFF1B\u5386\u53F2 4 \u6B21\u5E73\u5747 58 \u65E5` : "\u653F\u7B56\u5E95\u65E5\u671F\u65E9\u4E8E\u884C\u60C5\u6570\u636E\u8303\u56F4"
+          },
+          {
+            key: "space",
+            name: "\u7A7A\u95F4\u56DE\u64A4",
+            met: maxDrawdownPct != null ? maxDrawdownPct >= STRATEGY_STATS.typicalDeclinePct : null,
+            value: maxDrawdownPct != null ? `${maxDrawdownPct.toFixed(2)}%` : "\u2014",
+            target: `\u2265 ${STRATEGY_STATS.typicalDeclinePct.toFixed(0)}%`,
+            note: anchorFound ? `\u81EA\u653F\u7B56\u5E95\u6536\u76D8 ${anchorClose.toFixed(2)} \u81F3\u533A\u95F4\u6700\u4F4E ${minCloseSinceAnchor.toFixed(2)}\uFF08${minCloseDate}\uFF09\uFF1B\u5386\u53F2\u518D\u8DCC\u5747\u503C 4.4%\uFF087.6%/0.3%/5.3%\uFF09` : "\u2014"
+          },
+          {
+            key: "margin",
+            name: "\u4E24\u878D\u51FA\u6E05",
+            met: marginClear,
+            value: marginZone || "\u2014",
+            target: "\u51FA\u6E05\u533A / \u4E3B\u89E6\u53D1",
+            note: marginReport ? `\u4E3B\u89E6\u53D1${marginReport.mainHit ? "\u5DF2\u6EE1\u8DB3" : "\u672A\u6EE1\u8DB3"}\uFF1B\u62C5\u4FDD\u6BD4\u4F8B ${marginGuarantee != null ? marginGuarantee.toFixed(1) + "%" : "N/A"}\uFF0C\u878D\u8D44\u5360\u6BD4 ${marginFinRatio != null ? marginFinRatio.toFixed(2) + "%" : "N/A"}` : "\u2014"
+          },
+          {
+            key: "drain",
+            name: "\u91CF\u80FD\u5730\u91CF",
+            met: drainRatio != null ? drainRatio <= THRESHOLDS.drainRatioClear : null,
+            value: drainRatio != null ? `${drainRatio.toFixed(1)}%` : "\u2014",
+            target: `\u2264 ${THRESHOLDS.drainRatioClear}% \u5929\u91CF`,
+            note: "\u4E0A\u8BC1\u6210\u4EA4\u91CF / \u8FD1 3 \u5E74\u5929\u91CF\uFF1B\u5730\u91CF\u7EBF 25%"
+          },
+          {
+            key: "valuation",
+            name: "\u4F30\u503C\u4F4E\u4F4D",
+            met: valuationLow,
+            value: pbPercentile != null ? `PB \u5206\u4F4D ${(pbPercentile * 100).toFixed(1)}%` : pePercentile != null ? `PE \u5206\u4F4D ${(pePercentile * 100).toFixed(1)}%` : "\u2014",
+            target: "PB \u226420% \u6216 PE \u226430%",
+            note: `\u6CAA\u6DF1300 PE \u5206\u4F4D ${pePercentile != null ? (pePercentile * 100).toFixed(1) + "%" : "\u2014"} / PB \u5206\u4F4D ${pbPercentile != null ? (pbPercentile * 100).toFixed(1) + "%" : "\u2014"}\uFF1B\u89C6\u9891\u53E3\u5F84\u5168 A PB \u7EA6 13% \u5206\u4F4D`
+          }
+        ];
+        const standConditions = [
+          {
+            key: "policy",
+            name: "\u964D\u51C6/\u964D\u606F\u843D\u5730",
+            met: policyEasing,
+            value: policyEasing ? [rrrCut ? "\u5DF2\u964D\u51C6" : null, rateCut ? "\u5DF2\u964D\u606F" : null].filter(Boolean).join(" + ") : "\u672A\u6807\u8BB0",
+            target: "\u81F3\u5C11\u4E00\u9879\u843D\u5730",
+            note: "\u624B\u52A8\u52FE\u9009\u653F\u7B56\u50AC\u5316\uFF1B\u89C6\u9891\u9884\u8BA1 1 \u6708\u8D77\u8FDE\u7EED\u964D\u51C6\u3001\u964D\u606F\u7A7A\u95F4\u7EA6 10bp"
+          },
+          {
+            key: "liquidity",
+            name: "\u957F\u7AEF\u5229\u7387\u4E0B\u884C",
+            met: liquidityEasing,
+            value: cn10 != null ? `${cn10.toFixed(2)}%` : "\u2014",
+            target: "10Y \u56FD\u503A 20 \u65E5\u53D8\u5316 < 0",
+            note: cn10Change20 != null ? `10\u5E74\u671F\u56FD\u503A\u8FD1 20 \u65E5\u53D8\u5316 ${cn10Change20 >= 0 ? "+" : ""}${(cn10Change20 * 100).toFixed(1)}bp` : "\u56FD\u503A\u6570\u636E\u7F3A\u5931"
+          },
+          {
+            key: "tech",
+            name: "\u6280\u672F\u4F01\u7A33",
+            met: techStable,
+            value: latestMa20 != null ? `\u4E0A\u8BC1 ${latest.close.toFixed(0)} / MA20 ${latestMa20.toFixed(0)}` : "\u2014",
+            target: "\u6536\u76D8 > MA20 \u4E14 MA20 \u4E0A\u884C",
+            note: ma20Slope5 != null ? `MA20 \u8FD1 5 \u65E5\u53D8\u5316 ${ma20Slope5 >= 0 ? "+" : ""}${ma20Slope5.toFixed(1)} \u70B9` : "\u2014"
+          },
+          {
+            key: "valuation",
+            name: "\u4F30\u503C\u4F4E\u4F4D",
+            met: valuationLow,
+            value: pbPercentile != null ? `PB \u5206\u4F4D ${(pbPercentile * 100).toFixed(1)}%` : pePercentile != null ? `PE \u5206\u4F4D ${(pePercentile * 100).toFixed(1)}%` : "\u2014",
+            target: "PB \u226420% \u6216 PE \u226430%",
+            note: "\u4F4E\u4F30\u503C\u63D0\u4F9B\u5B89\u5168\u8FB9\u9645\uFF0C\u4F46\u4E0D\u5355\u72EC\u6784\u6210\u4E0A\u6DA8\u50AC\u5316"
+          },
+          {
+            key: "margin",
+            name: "\u6760\u6746\u51FA\u6E05",
+            met: marginClear,
+            value: marginZone || "\u2014",
+            target: "\u51FA\u6E05\u533A / \u4E3B\u89E6\u53D1",
+            note: marginReport ? `\u4E94\u4FE1\u53F7\u5171\u632F ${marginReport.triggeredCount}/${marginReport.knownCount}` : "\u2014"
+          }
+        ];
+        const standMet = standConditions.filter((c) => c.met === true).length;
+        const standKnown = standConditions.filter((c) => c.met !== null).length;
+        const standScore = standKnown ? Math.round(standMet / standKnown * 100) : null;
+        let phase = "\u6570\u636E\u4E0D\u8DB3";
+        let phaseTone = "wait";
+        let summary = "\u884C\u60C5\u6570\u636E\u4E0D\u8DB3\uFF0C\u65E0\u6CD5\u91CF\u5316\u653F\u7B56\u5E95\u540E\u7684\u65F6\u95F4\u4E0E\u7A7A\u95F4\u3002";
+        if (anchorFound) {
+          if (standScore != null && standScore >= 60 && timeProgress != null && timeProgress >= 70) {
+            phase = standScore >= 80 ? "\u7ACB \xB7 \u4F01\u7A33\u786E\u8BA4" : "\u7ACB \xB7 \u4FEE\u590D\u521D\u671F";
+            phaseTone = "stand";
+            summary = "\u51FA\u73B0\u300C\u7ACB\u300D\u7684\u4F01\u7A33\u4FE1\u53F7\uFF1A\u6D41\u52A8\u6027\u3001\u4F30\u503C\u4E0E\u6280\u672F\u9762\u5171\u632F\uFF0C\u4F46\u66F4\u53EF\u80FD\u662F\u7ED3\u6784\u6027\u4FEE\u590D\uFF0C\u4E0D\u8D4C\u5927\u6C34\u6F2B\u704C\u5F0F\u725B\u5E02\u3002";
+          } else if (timeProgress != null && timeProgress >= 70 || spaceProgress != null && spaceProgress >= 60 || marginClear && timeProgress != null && timeProgress >= 50) {
+            phase = timeProgress != null && timeProgress >= 100 && spaceProgress != null && spaceProgress >= 60 ? "\u7834\u540E\u5F85\u7ACB" : "\u7834 \xB7 \u63A2\u5E95\u7A97\u53E3";
+            phaseTone = "break";
+            summary = "\u8FDB\u5165\u300C\u7834\u300D\u7684\u63A2\u5E95\u7A97\u53E3\uFF1A\u4E0D\u6050\u614C\u5272\u8089\uFF0C\u53EF\u5206\u6279\u5B9A\u6295\u7EA2\u5229/\u5BBD\u57FA\uFF0C\u7559\u8DB3\u73B0\u91D1\uFF0C\u7B49\u300C\u7ACB\u300D\u7684\u50AC\u5316\u786E\u8BA4\u3002";
+          } else {
+            phase = "\u653F\u7B56\u5E95\u5DF2\u73B0 \xB7 \u7B49\u5F85\u7834";
+            phaseTone = "wait";
+            summary = marginClear ? "\u653F\u7B56\u5E95\u5DF2\u73B0\u3001\u4E24\u878D\u5DF2\u8FDB\u5165\u51FA\u6E05\u533A\uFF0C\u4F46\u653F\u7B56\u5E95\u540E\u65F6\u95F4\u4E0E\u7A7A\u95F4\u5C1A\u672A\u8D70\u5B8C\uFF1B\u7559\u73B0\u91D1\u3001\u522B\u8FFD\u9AD8\uFF0C\u7B49\u6625\u8282\u540E\u63A2\u5E95\u7A97\u53E3\u3002" : "\u653F\u7B56\u5E95\u5DF2\u73B0\uFF0C\u4F46\u65F6\u95F4\u4E0E\u7A7A\u95F4\u5C1A\u672A\u8D70\u5B8C\uFF1B\u5148\u6D3B\u4E0B\u6765\u3001\u7559\u73B0\u91D1\uFF0C\u522B\u5728\u6050\u614C\u91CC\u4EA4\u51FA\u7B79\u7801\u3002";
+          }
+        }
+        const recent = [];
+        const start = Math.max(0, irows.length - 120);
+        for (let i = start; i < irows.length; i++) {
+          recent.push({
+            date: irows[i].date,
+            close: round(irows[i].close, 2),
+            ma20: round(ma20[i], 2),
+            volume: irows[i].volume
+          });
+        }
+        return {
+          asof: latest?.date ?? null,
+          anchor: {
+            requested: requestedAnchor,
+            date: anchorActual,
+            close: anchorClose != null ? round(anchorClose, 2) : null,
+            found: anchorFound
+          },
+          catalysts: { rrrCut, rateCut },
+          phase,
+          phaseTone,
+          summary,
+          breakScore,
+          standScore,
+          progress: {
+            timeProgress: round(timeProgress, 1),
+            spaceProgress: round(spaceProgress, 1),
+            marginProgress
+          },
+          time: {
+            tradingDays,
+            calendarDays,
+            avgTradingDays: STRATEGY_STATS.avgTradingDays
+          },
+          space: {
+            anchorClose: anchorClose != null ? round(anchorClose, 2) : null,
+            latestClose: latest?.close != null ? round(latest.close, 2) : null,
+            latestDate: latest?.date ?? null,
+            currentChangePct: round(currentChangePct, 2),
+            maxDrawdownPct: round(maxDrawdownPct, 2),
+            minCloseSinceAnchor: minCloseSinceAnchor != null ? round(minCloseSinceAnchor, 2) : null,
+            minCloseDate
+          },
+          breakConditions,
+          standConditions,
+          standMet,
+          standKnown,
+          technical: {
+            ma20: round(latestMa20, 2),
+            ma20Slope5: round(ma20Slope5, 2),
+            aboveMa20,
+            ma20Rising,
+            techStable
+          },
+          valuation: {
+            pe: valuation?.pe ?? null,
+            pePercentile,
+            pb: valuation?.pb ?? null,
+            pbPercentile,
+            dividendYield: valuation?.dividendYield ?? null,
+            erp: marginReport?.metrics?.erp ?? null,
+            valuationLow
+          },
+          external: {
+            cn10y: cn10,
+            cn10Change20: round(cn10Change20, 3),
+            us10y: us10,
+            us2y: us2,
+            spread: us10 != null && cn10 != null ? round(us10 - cn10, 2) : null,
+            bondDate: latestBond?.date ?? null,
+            liquidityEasing
+          },
+          stats: STRATEGY_STATS,
+          recent,
+          advice: [
+            "\u5148\u5728\u8FD9\u4E2A\u5E02\u573A\u4E0A\u6D3B\u7740\uFF0C\u800C\u4E14\u624B\u91CC\u6709\u73B0\u91D1\u3002",
+            "\u6D3B\u5230\u62D0\u70B9\u3001\u624B\u91CC\u6709\u7B79\u7801\uFF0C\u522B\u6050\u614C\u6027\u5730\u4EA4\u51FA\u7B79\u7801\u3002",
+            "\u300C\u7ACB\u300D\u4E0D\u53EA\u662F\u6307\u6570\u7ACB\u8D77\u6765\uFF0C\u800C\u662F\u6700\u75DB\u82E6\u7684\u65F6\u5019\u4F60\u8FD8\u5728\u5E02\u573A\u91CC\u3001\u8FD8\u7ACB\u5F97\u4F4F\u3002",
+            "\u6D41\u52A8\u6027\u9A71\u52A8\u7684\u4FEE\u590D\u66F4\u53EF\u80FD\u662F\u7ED3\u6784\u6027\u7684\uFF0C\u4E0D\u8D4C\u300C\u8DCC\u591A\u4E86\u5C31\u53CD\u8F6C\u5927\u725B\u5E02\u300D\u3002"
+          ]
+        };
+      }
+      var rawCache = { ts: 0, data: null };
+      async function fetchRaw({ force = false, onProgress } = {}) {
+        if (!force && rawCache.data && Date.now() - rawCache.ts < 5 * 60 * 1e3) {
+          return rawCache.data;
+        }
+        const progress = (msg) => {
+          try {
+            if (typeof onProgress === "function") onProgress(msg);
+          } catch {
+          }
+        };
+        progress("\u6B63\u5728\u83B7\u53D6\u4E24\u878D\u4E0E\u4E0A\u8BC1\u6307\u6570\u6570\u636E\u2026");
+        const [marginRes, indexRes, bondRes, valuationRes] = await Promise.allSettled([
+          fetchMarginHistory(),
+          fetchIndexHistory(),
+          fetchBondYield(),
+          fetchValuation()
+        ]);
+        const warnings = [];
+        const marginRows = marginRes.status === "fulfilled" ? marginRes.value : [];
+        const indexRows = indexRes.status === "fulfilled" ? indexRes.value : [];
+        if (marginRes.status === "rejected") warnings.push(`\u4E24\u878D\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF1A${marginRes.reason?.message || marginRes.reason}`);
+        if (indexRes.status === "rejected") warnings.push(`\u4E0A\u8BC1\u6307\u6570\u83B7\u53D6\u5931\u8D25\uFF1A${indexRes.reason?.message || indexRes.reason}`);
+        if (!marginRows.length && !indexRows.length) {
+          throw new Error(warnings.join("\uFF1B") || "\u5E95\u90E8\u6570\u636E\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC");
+        }
+        let bond = null;
+        if (bondRes.status === "fulfilled" && bondRes.value.length) {
+          const rows = bondRes.value;
+          const latest = rows[rows.length - 1];
+          const prior = rows.length > 20 ? rows[rows.length - 21] : rows[0];
+          const cn10Change20 = latest.cn10 != null && prior.cn10 != null ? latest.cn10 - prior.cn10 : null;
+          bond = { rows, latest, cn10Change20 };
+        } else if (bondRes.status === "rejected") {
+          warnings.push(`\u56FD\u503A\u6536\u76CA\u7387\u83B7\u53D6\u5931\u8D25\uFF1A${bondRes.reason?.message || bondRes.reason}`);
+        }
+        let valuation = null;
+        if (valuationRes.status === "fulfilled") {
+          valuation = valuationRes.value;
+        } else {
+          warnings.push("\u6CAA\u6DF1300\u4F30\u503C\u5206\u4F4D\u4E0D\u53EF\u7528\uFF08\u53EF\u80FD\u53D7\u8DE8\u57DF\u9650\u5236\uFF09\uFF0C\u4FE1\u53F7 5 \u4E0E\u4F30\u503C\u6761\u4EF6\u5C06\u6807\u8BB0\u4E3A N/A");
+        }
+        const data = { marginRows, indexRows, bond, valuation, warnings, fetchedAt: (/* @__PURE__ */ new Date()).toISOString() };
+        rawCache.ts = Date.now();
+        rawCache.data = data;
+        return data;
+      }
+      async function loadBottomData2({ anchorDate, catalysts, force = false, onProgress } = {}) {
+        const raw = await fetchRaw({ force, onProgress });
+        const marginReport = buildMarginReport({
+          marginRows: raw.marginRows,
+          indexRows: raw.indexRows,
+          valuation: raw.valuation,
+          bond: raw.bond
+        });
+        const strategy = buildStrategyReport({
+          indexRows: raw.indexRows,
+          marginReport,
+          bond: raw.bond,
+          valuation: raw.valuation,
+          anchorDate,
+          catalysts
+        });
+        return {
+          asof: marginReport.asof || strategy.asof,
+          fetchedAt: raw.fetchedAt,
+          sources: {
+            margin: raw.marginRows.length > 0,
+            index: raw.indexRows.length > 0,
+            bond: !!raw.bond,
+            valuation: !!raw.valuation
+          },
+          warnings: raw.warnings,
+          strategy,
+          margin: marginReport
+        };
+      }
+      module.exports = {
+        THRESHOLDS,
+        STRATEGY_STATS,
+        HISTORIC_LOWS,
+        DEFAULT_ANCHOR_DATE,
+        buildMarginReport,
+        buildStrategyReport,
+        buildMarginTrend,
+        loadBottomData: loadBottomData2,
+        fetchMarginHistory,
+        fetchIndexHistory,
+        fetchBondYield,
+        fetchValuation,
+        rowTurnover,
+        rowFinRatio,
+        computeMA
+      };
+    }
+  });
+
   // src/web/api-web.js
   var { analyze } = require_strategy();
   var { loadCbList, loadCbRating, loadCbVolatility } = require_convertible();
   var { chatWithAgent } = require_ai();
+  var { loadBottomData } = require_bottom();
   var KLINE_HOST = "https://web.ifzq.gtimg.cn";
   var QUOTE_HOST = "https://qt.gtimg.cn";
   function decodeEscaped(str) {
@@ -2363,6 +3297,21 @@
     async cbVolatility(stockCode) {
       try {
         return { ok: true, data: await loadCbVolatility(stockCode) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async bottomLoad(payload, onStatus) {
+      try {
+        return {
+          ok: true,
+          data: await loadBottomData({
+            anchorDate: payload?.anchorDate,
+            catalysts: payload?.catalysts,
+            force: !!payload?.force,
+            onProgress: onStatus
+          })
+        };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
