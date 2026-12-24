@@ -2118,22 +2118,38 @@ body.cb-open { overflow: hidden; }
   }
   .stock-bar {
     flex-wrap: nowrap;
-    gap: 6px 8px;
+    gap: 4px 6px;
     padding: 0 2px;
     align-items: center;
+    white-space: nowrap;
   }
-  .stock-info { order: 0; flex: 0 1 auto; min-width: 0; }
-  .stock-info h1 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .price-info { order: 0; flex: 0 1 auto; margin-left: 0; gap: 8px; align-items: baseline; }
+  .stock-info { order: 0; flex: 0 0 auto; min-width: 0; }
+  .stock-info h1 { font-size: 15px; white-space: nowrap; overflow: visible; text-overflow: clip; }
+  .price-info { order: 0; flex: 0 1 auto; margin-left: 0; gap: 6px; align-items: baseline; }
+  .price-info .data-date { display: none; }
   .price { font-size: 17px; }
   .view-switch { order: 0; margin-left: auto; }
-  .view-switch button { padding: 5px 10px; }
+  .view-switch button { padding: 5px 8px; }
   .main-block { flex: 1 1 auto; height: auto; min-height: 0; }
   .sub-block { height: 108px; flex-shrink: 0; }
   .chart-head { padding: 4px 8px 1px; }
+  .sub-head { padding: 3px 8px 1px; gap: 6px; flex-wrap: nowrap; min-height: 0; }
+  .sub-head-left { flex-wrap: nowrap; gap: 6px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+  .sub-head-left .chart-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10.5px;
+  }
+  .sub-switch { flex-shrink: 0; }
+  .sub-switch button { padding: 2px 5px; font-size: 10px; }
+  .sub-head .legend { flex-shrink: 0; gap: 6px; font-size: 10px; }
+  .sub-chart { min-height: 0; }
   .sidebar {
-    width: clamp(260px, 36vw, 320px);
-    flex: 0 0 clamp(260px, 36vw, 320px);
+    width: clamp(240px, 34vw, 320px);
+    flex: 0 0 clamp(240px, 34vw, 320px);
     height: auto;
     border-left: 1px solid var(--border);
     border-top: none;
@@ -2171,6 +2187,19 @@ body.cb-open { overflow: hidden; }
   .ai-panel { width: min(440px, 62vw); }
   .ai-head { padding: 10px 12px; }
   .ai-head-actions .btn-ghost { min-height: 32px; padding: 5px 9px; font-size: 11.5px; }
+}
+
+/* 窄横屏（如 667×375）：进一步压缩股票栏，避免周K线切换溢出 */
+@media (max-width: 720px) and (orientation: landscape) {
+  .stock-bar { gap: 4px; }
+  .stock-info { gap: 5px; }
+  .stock-info h1 { font-size: 14px; }
+  .stock-code { font-size: 11px; }
+  .tag { font-size: 9px; padding: 0 4px; }
+  .price-info { gap: 4px; }
+  .price { font-size: 16px; }
+  .change { font-size: 12px; }
+  .view-switch button { padding: 4px 6px; font-size: 11px; }
 }
 
 /* ---------- 手机端默认横屏引导 ---------- */
