@@ -1336,3 +1336,79 @@
     init();
   }
 })();
+
+// ---------- 手机端默认横屏 ----------
+(() => {
+  const isMobile = () => {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPod|Android.*Mobile|Mobile.*Android/i.test(ua)) return true;
+    return navigator.maxTouchPoints > 1 && window.matchMedia && window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) <= 960;
+  };
+  if (!isMobile()) return;
+
+  const overlay = document.getElementById('rotateOverlay');
+  const isPortrait = () => window.innerHeight > window.innerWidth;
+  const allowPortrait = () => {
+    try {
+      return sessionStorage.getItem('tts-allow-portrait') === '1';
+    } catch {
+      return false;
+    }
+  };
+
+  async function lockLandscape() {
+    try {
+      if (screen.orientation && typeof screen.orientation.lock === 'function') {
+        await screen.orientation.lock('landscape');
+        return true;
+      }
+    } catch {
+      /* 浏览器需全屏或已安装 PWA 才允许锁定方向 */
+    }
+    return false;
+  }
+
+  function updateOverlay() {
+    if (!overlay) return;
+    const show = isPortrait() && !allowPortrait();
+    overlay.classList.toggle('show', show);
+    overlay.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+
+  lockLandscape().finally(updateOverlay);
+  window.addEventListener('resize', updateOverlay);
+  window.addEventListener('orientationchange', () => setTimeout(updateOverlay, 220));
+
+  // 已安装 PWA 首次触摸时再尝试锁定一次（部分浏览器要求用户手势）
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      if (isPortrait()) lockLandscape().then(updateOverlay);
+    },
+    { once: true, passive: true }
+  );
+
+  document.getElementById('rotateBtn')?.addEventListener('click', async () => {
+    try {
+      const el = document.documentElement;
+      if (el.requestFullscreen && !document.fullscreenElement) {
+        await el.requestFullscreen();
+      }
+    } catch {
+      /* iOS Safari 不支持元素全屏时忽略 */
+    }
+    await lockLandscape();
+    updateOverlay();
+  });
+
+  document.getElementById('rotateSkipBtn')?.addEventListener('click', () => {
+    try {
+      sessionStorage.setItem('tts-allow-portrait', '1');
+    } catch {
+      /* ignore */
+    }
+    updateOverlay();
+  });
+
+  updateOverlay();
+})();

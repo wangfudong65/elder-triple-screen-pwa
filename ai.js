@@ -223,6 +223,7 @@
     if (!panel) return;
     state.open = true;
     panel.classList.remove('hidden');
+    $('aiBackdrop')?.classList.remove('hidden');
     updateContextBadge();
     renderMessages();
     if (!state.settings.apiKey) {
@@ -235,6 +236,7 @@
   function closePanel() {
     state.open = false;
     $('aiPanel')?.classList.add('hidden');
+    $('aiBackdrop')?.classList.add('hidden');
   }
 
   function bindEvents() {
@@ -243,6 +245,7 @@
       else openPanel();
     });
     $('aiCloseBtn')?.addEventListener('click', closePanel);
+    $('aiBackdrop')?.addEventListener('click', closePanel);
     $('aiSettingsBtn')?.addEventListener('click', () => {
       const box = $('aiSettings');
       if (!box) return;
