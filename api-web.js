@@ -110,7 +110,30 @@
         }
         return out;
       }
-      module.exports = { ema, macd, stochastic, atr, smaNullable, forceIndex, elderRay, impulseSystem };
+      function rsi(values, period = 14) {
+        const out = new Array(values.length).fill(null);
+        if (!Array.isArray(values) || values.length <= period) return out;
+        let gain = 0;
+        let loss = 0;
+        for (let i = 1; i <= period; i++) {
+          const diff = values[i] - values[i - 1];
+          if (diff >= 0) gain += diff;
+          else loss -= diff;
+        }
+        let avgGain = gain / period;
+        let avgLoss = loss / period;
+        out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+        for (let i = period + 1; i < values.length; i++) {
+          const diff = values[i] - values[i - 1];
+          const up = diff > 0 ? diff : 0;
+          const down = diff < 0 ? -diff : 0;
+          avgGain = (avgGain * (period - 1) + up) / period;
+          avgLoss = (avgLoss * (period - 1) + down) / period;
+          out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+        }
+        return out;
+      }
+      module.exports = { ema, macd, stochastic, atr, smaNullable, forceIndex, elderRay, impulseSystem, rsi };
     }
   });
 
@@ -3104,6 +3127,547 @@ ${conclusion}`,
     }
   });
 
+  // src/backend/scanner.js
+  var require_scanner = __commonJS({
+    "src/backend/scanner.js"(exports, module) {
+      "use strict";
+      var { macd, ema, forceIndex, rsi, atr } = require_indicators();
+      var SINA_LIST = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+      var TENCENT_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get";
+      var NODES = [
+        { assetType: "stock", node: "hs_a", maxPages: 70, limit: 220, minAmount: 2e7 },
+        { assetType: "etf", node: "etf_hq_fund", maxPages: 25, limit: 90, minAmount: 5e6 },
+        { assetType: "bond", node: "hskzz_z", maxPages: 12, limit: 60, minAmount: 1e6 }
+      ];
+      var DEFAULT_LIMITS = Object.freeze({ stock: 220, etf: 90, bond: 60 });
+      var MAX_RESULTS = 80;
+      var round = (v, digits = 2) => {
+        if (v == null || !Number.isFinite(Number(v))) return null;
+        const p = 10 ** digits;
+        return Math.round(Number(v) * p) / p;
+      };
+      var num = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+      function classifyAssetType(code, fallback = "stock") {
+        const c = String(code || "");
+        if (/^(11[0138]|132|123|127|128)/.test(c)) return "bond";
+        if (/^(5\d{5}|1[5-8]\d{4})/.test(c)) return "etf";
+        return fallback === "stock" || !fallback ? "stock" : fallback;
+      }
+      function normalizeSymbol(raw, fallbackType) {
+        const symbol = String(raw || "").toLowerCase().trim();
+        if (!/^(sh|sz|bj)\d{6}$/.test(symbol)) return null;
+        const code = symbol.slice(2);
+        const assetType = classifyAssetType(code, fallbackType);
+        return {
+          symbol,
+          code,
+          name: "",
+          assetType,
+          market: symbol.startsWith("sh") ? "\u6CAA" : symbol.startsWith("sz") ? "\u6DF1" : "\u5317"
+        };
+      }
+      function parseSinaList(rows, fallbackType) {
+        const out = [];
+        for (const r of Array.isArray(rows) ? rows : []) {
+          if (!r || !r.symbol) continue;
+          const base = normalizeSymbol(r.symbol, fallbackType);
+          if (!base) continue;
+          const price = num(r.trade);
+          const prevClose = num(r.settlement);
+          if (price == null || price <= 0 || prevClose == null || prevClose <= 0) continue;
+          const open = num(r.open);
+          const high = num(r.high);
+          const low = num(r.low);
+          if (open == null || high == null || low == null || high < low || high <= 0) continue;
+          const amount = num(r.amount) || 0;
+          const volume = num(r.volume) || 0;
+          if (volume <= 0 || amount <= 0) continue;
+          const changePct = num(r.changepercent);
+          out.push({
+            ...base,
+            name: String(r.name || base.code).trim(),
+            price,
+            prevClose,
+            open,
+            high,
+            low,
+            volume,
+            amount,
+            turnover: num(r.turnoverratio),
+            changePct: changePct != null ? changePct : (price - prevClose) / prevClose * 100,
+            pe: num(r.per),
+            pb: num(r.pb)
+          });
+        }
+        return out;
+      }
+      async function fetchSinaPage(node, page, fetchText) {
+        const url = `${SINA_LIST}?page=${page}&num=100&sort=symbol&asc=1&node=${node}`;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const text = await fetchText(url, { timeout: 12e3, referer: "https://finance.sina.com.cn/" });
+            const json = JSON.parse(text);
+            return Array.isArray(json) ? json : [];
+          } catch (e) {
+            lastErr = e;
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+        throw lastErr;
+      }
+      async function loadUniverseNode(spec, fetchText, onProgress, warnings) {
+        const items = [];
+        let page = 1;
+        const batchSize = 6;
+        while (page <= spec.maxPages) {
+          const pages = [];
+          for (let i = 0; i < batchSize && page + i <= spec.maxPages; i++) pages.push(page + i);
+          const settled = await Promise.all(
+            pages.map(async (p) => {
+              try {
+                return await fetchSinaPage(spec.node, p, fetchText);
+              } catch (e) {
+                if (p === 1) warnings.push(`${spec.assetType} \u5217\u8868\u7B2C 1 \u9875\u83B7\u53D6\u5931\u8D25\uFF1A${e.message || e}`);
+                return null;
+              }
+            })
+          );
+          let ended = false;
+          for (let i = 0; i < settled.length; i++) {
+            const rows = settled[i];
+            if (rows == null) {
+              ended = true;
+              break;
+            }
+            if (!rows.length) {
+              ended = true;
+              break;
+            }
+            items.push(...parseSinaList(rows, spec.assetType));
+            if (rows.length < 100) {
+              ended = true;
+              break;
+            }
+          }
+          if (onProgress) {
+            onProgress({ phase: "universe", assetType: spec.assetType, loaded: items.length, page: pages[pages.length - 1] });
+          }
+          if (ended) break;
+          page += pages.length;
+        }
+        return items;
+      }
+      function prefilterItem(item) {
+        if (!item || !(item.price > 0) || !(item.prevClose > 0)) return null;
+        const range = item.high - item.low;
+        if (!(range >= 0)) return null;
+        const closePos = range > 0 ? (item.price - item.low) / range : 0.5;
+        const lowerShadow = range > 0 ? (Math.min(item.open, item.price) - item.low) / range : 0;
+        const upperShadow = range > 0 ? (item.high - Math.max(item.open, item.price)) / range : 0;
+        const amplitude = range / item.prevClose * 100;
+        const chg = item.changePct || 0;
+        let bull = 0;
+        let bear = 0;
+        if (amplitude >= 2) {
+          const a = Math.min(amplitude, 8) * 2;
+          bull += a;
+          bear += a;
+        }
+        if (lowerShadow >= 0.35 || item.low < item.prevClose * 0.99 && item.price >= item.prevClose * 0.995) bull += 20;
+        if (upperShadow >= 0.35 || item.high > item.prevClose * 1.01 && item.price <= item.prevClose * 1.005) bear += 20;
+        if (chg <= -1.5 && closePos >= 0.45) bull += 10;
+        if (chg >= 1.5 && closePos <= 0.55) bear += 10;
+        if (item.turnover != null && item.turnover >= 1) {
+          const t = Math.min(item.turnover, 10);
+          bull += t;
+          bear += t;
+        }
+        if (item.amount >= 1e8) {
+          bull += 5;
+          bear += 5;
+        }
+        const score = Math.max(bull, bear) + (bull + bear) * 0.15;
+        return {
+          bullScore: round(bull, 2),
+          bearScore: round(bear, 2),
+          score: round(score, 2),
+          direction: bull >= bear ? "bullish" : "bearish",
+          closePos: round(closePos, 3),
+          lowerShadow: round(lowerShadow, 3),
+          upperShadow: round(upperShadow, 3),
+          amplitude: round(amplitude, 2)
+        };
+      }
+      function selectCandidates(items, spec, limit, warnings) {
+        const scored = [];
+        for (const item of items) {
+          if (item.amount < spec.minAmount) continue;
+          const p = prefilterItem(item);
+          if (!p) continue;
+          scored.push({ item, ...p });
+        }
+        if (!scored.length) return [];
+        scored.sort((a, b) => b.score - a.score);
+        const minScore = 12;
+        const pool = scored.filter((x) => x.score >= minScore);
+        const bull = pool.filter((x) => x.direction === "bullish");
+        const bear = pool.filter((x) => x.direction === "bearish");
+        const half = Math.ceil(limit / 2);
+        const picked = [];
+        const seen = /* @__PURE__ */ new Set();
+        const take = (list, n) => {
+          for (const x of list) {
+            if (picked.length >= limit) break;
+            if (seen.has(x.item.symbol)) continue;
+            seen.add(x.item.symbol);
+            picked.push(x.item);
+            n--;
+            if (n <= 0) break;
+          }
+        };
+        take(bull, half);
+        take(bear, limit - picked.length);
+        if (picked.length < limit) take(pool, limit - picked.length);
+        if (!picked.length && warnings) warnings.push(`${spec.assetType} \u5FEB\u7167\u521D\u7B5B\u672A\u627E\u5230\u5019\u9009`);
+        return picked;
+      }
+      async function fetchTencentDaily(symbol, fetchText, count = 120) {
+        const urls = [
+          `${TENCENT_KLINE}?param=${symbol},day,,,${count},qfq`,
+          `https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=${symbol},day,,,${count}`
+        ];
+        let lastErr = null;
+        for (const url of urls) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const text = await fetchText(url, { timeout: 12e3, referer: "https://gu.qq.com/" });
+              const json = JSON.parse(text);
+              const node = json?.data?.[symbol];
+              const rows = node?.qfqday || node?.day || node?.kline || [];
+              const bars = [];
+              for (const row of rows) {
+                if (!Array.isArray(row) || row.length < 6) continue;
+                const t = String(row[0]);
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) continue;
+                const o = Number(row[1]);
+                const c = Number(row[2]);
+                const h = Number(row[3]);
+                const l = Number(row[4]);
+                const v = Number(row[5]);
+                if (![o, c, h, l].every((x) => Number.isFinite(x) && x > 0) || h < l) continue;
+                bars.push({ t, o, c, h, l, v: Number.isFinite(v) ? v : 0 });
+              }
+              bars.sort((a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0);
+              if (bars.length) return bars;
+              throw new Error("K \u7EBF\u4E3A\u7A7A");
+            } catch (e) {
+              lastErr = e;
+              await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+            }
+          }
+        }
+        throw lastErr || new Error("K \u7EBF\u83B7\u53D6\u5931\u8D25");
+      }
+      function findExtremeIndex(bars, start, end, field, mode) {
+        let idx = -1;
+        let val = mode === "min" ? Infinity : -Infinity;
+        for (let i = Math.max(0, start); i <= Math.min(bars.length - 1, end); i++) {
+          const v = bars[i][field];
+          if (!Number.isFinite(v)) continue;
+          if (mode === "min" && v < val || mode === "max" && v > val) {
+            val = v;
+            idx = i;
+          }
+        }
+        return { idx, val: idx >= 0 ? val : null };
+      }
+      function divergenceAt(bars, ind, recentStart, recentEnd, prevStart, prevEnd) {
+        const recentLow = findExtremeIndex(bars, recentStart, recentEnd, "l", "min");
+        const prevLow = findExtremeIndex(bars, prevStart, prevEnd, "l", "min");
+        const recentHigh = findExtremeIndex(bars, recentStart, recentEnd, "h", "max");
+        const prevHigh = findExtremeIndex(bars, prevStart, prevEnd, "h", "max");
+        let bull = false;
+        let bear = false;
+        const bullNames = [];
+        const bearNames = [];
+        if (recentLow.idx >= 0 && prevLow.idx >= 0 && recentLow.val < prevLow.val * 0.999) {
+          const checks = [
+            ["RSI", ind.rsi, 1.5],
+            ["MACD\u67F1", ind.macd.hist, 0],
+            ["MACD-DIF", ind.macd.dif, 0],
+            ["\u5F3A\u529B\u6307\u6570", ind.force, 0]
+          ];
+          for (const [name, arr, margin] of checks) {
+            const a = arr?.[recentLow.idx];
+            const b = arr?.[prevLow.idx];
+            if (Number.isFinite(a) && Number.isFinite(b) && a > b + margin) bullNames.push(name);
+          }
+          bull = bullNames.length > 0;
+        }
+        if (recentHigh.idx >= 0 && prevHigh.idx >= 0 && recentHigh.val > prevHigh.val * 1.001) {
+          const checks = [
+            ["RSI", ind.rsi, 1.5],
+            ["MACD\u67F1", ind.macd.hist, 0],
+            ["MACD-DIF", ind.macd.dif, 0],
+            ["\u5F3A\u529B\u6307\u6570", ind.force, 0]
+          ];
+          for (const [name, arr, margin] of checks) {
+            const a = arr?.[recentHigh.idx];
+            const b = arr?.[prevHigh.idx];
+            if (Number.isFinite(a) && Number.isFinite(b) && a < b - margin) bearNames.push(name);
+          }
+          bear = bearNames.length > 0;
+        }
+        return {
+          bull,
+          bear,
+          bullNames,
+          bearNames,
+          recentLow: recentLow.val,
+          prevLow: prevLow.val,
+          recentHigh: recentHigh.val,
+          prevHigh: prevHigh.val
+        };
+      }
+      function analyzeBars(item, bars) {
+        if (!Array.isArray(bars) || bars.length < 36) return null;
+        const n = bars.length;
+        const last = bars[n - 1];
+        const prev = bars[n - 2];
+        const closes = bars.map((b) => b.c);
+        const ind = {
+          rsi: rsi(closes, 14),
+          macd: macd(closes, 12, 26, 9),
+          force: forceIndex(bars, 2),
+          ema13: ema(closes, 13),
+          atr: atr(bars, 14)
+        };
+        const priorWindow = bars.slice(-21, -1);
+        if (priorWindow.length < 10) return null;
+        const priorHigh = Math.max(...priorWindow.map((b) => b.h));
+        const priorLow = Math.min(...priorWindow.map((b) => b.l));
+        const range = last.h - last.l;
+        const closePos = range > 0 ? (last.c - last.l) / range : 0.5;
+        const lowerShadow = range > 0 ? (Math.min(last.o, last.c) - last.l) / range : 0;
+        const upperShadow = range > 0 ? (last.h - Math.max(last.o, last.c)) / range : 0;
+        const prevVols = bars.slice(-6, -1).map((b) => b.v).filter((v) => v > 0);
+        const avgVol = prevVols.length ? prevVols.reduce((a, b) => a + b, 0) / prevVols.length : 0;
+        const volRatio = avgVol > 0 ? last.v / avgVol : 0;
+        const falseBreakdown = last.l < priorLow * 0.998 && last.c > priorLow && closePos >= 0.5;
+        const falseBreakout = last.h > priorHigh * 1.002 && last.c < priorHigh && closePos <= 0.5;
+        const div = divergenceAt(bars, ind, n - 5, n - 1, n - 30, n - 6);
+        const bullTags = [];
+        const bearTags = [];
+        const reasons = [];
+        let bullScore = 0;
+        let bearScore = 0;
+        if (div.bull) {
+          bullScore += 25;
+          bullTags.push("\u5E95\u80CC\u79BB");
+          reasons.push(`\u4EF7\u683C\u521B\u65B0\u4F4E\u4F46 ${div.bullNames.join("/")} \u672A\u521B\u65B0\u4F4E\uFF08\u5E95\u80CC\u79BB\uFF09`);
+        }
+        if (div.bear) {
+          bearScore += 25;
+          bearTags.push("\u9876\u80CC\u79BB");
+          reasons.push(`\u4EF7\u683C\u521B\u65B0\u9AD8\u4F46 ${div.bearNames.join("/")} \u672A\u521B\u65B0\u9AD8\uFF08\u9876\u80CC\u79BB\uFF09`);
+        }
+        if (falseBreakdown) {
+          bullScore += 30;
+          bullTags.push("\u5047\u8DCC\u7834");
+          reasons.push(`\u76D8\u4E2D\u8DCC\u783420\u65E5\u4F4E\u70B9 ${round(priorLow, 2)} \u540E\u6536\u56DE\uFF08\u5047\u8DCC\u7834/\u5F39\u7C27\uFF09`);
+        }
+        if (falseBreakout) {
+          bearScore += 30;
+          bearTags.push("\u5047\u7A81\u7834");
+          reasons.push(`\u76D8\u4E2D\u7A81\u783420\u65E5\u9AD8\u70B9 ${round(priorHigh, 2)} \u540E\u56DE\u843D\uFF08\u5047\u7A81\u7834/\u4E0A\u51B2\u56DE\u843D\uFF09`);
+        }
+        if (div.bull && falseBreakdown) {
+          bullScore += 25;
+          bullTags.push("\u80CC\u79BB+\u5047\u8DCC\u7834\u5171\u632F");
+        }
+        if (div.bear && falseBreakout) {
+          bearScore += 25;
+          bearTags.push("\u80CC\u79BB+\u5047\u7A81\u7834\u5171\u632F");
+        }
+        if (volRatio >= 1.2) {
+          bullScore += 8;
+          bearScore += 8;
+          reasons.push(`\u91CF\u6BD4 ${round(volRatio, 2)}\uFF0C\u653E\u91CF\u786E\u8BA4`);
+        }
+        const rsiLast = ind.rsi[n - 1];
+        if (Number.isFinite(rsiLast)) {
+          if (rsiLast <= 35 && bullScore > 0) bullScore += 6;
+          if (rsiLast >= 65 && bearScore > 0) bearScore += 6;
+        }
+        if (last.c > last.o) bullScore += 4;
+        if (last.c < last.o) bearScore += 4;
+        const hasPrimary = div.bull || div.bear || falseBreakdown || falseBreakout;
+        if (!hasPrimary) return null;
+        if (bullScore < 12 && bearScore < 12) return null;
+        let direction = "watch";
+        if (bullScore >= 20 && bullScore > bearScore) direction = "bullish";
+        else if (bearScore >= 20 && bearScore > bullScore) direction = "bearish";
+        const tags = direction === "bearish" ? bearTags : direction === "bullish" ? bullTags : [.../* @__PURE__ */ new Set([...bullTags, ...bearTags])];
+        const score = Math.max(bullScore, bearScore) + Math.min(bullScore, bearScore) * 0.2;
+        const atrLast = Number.isFinite(ind.atr[n - 1]) ? ind.atr[n - 1] : range || last.c * 0.02;
+        const recentLow = Math.min(...bars.slice(-5).map((b) => b.l));
+        const recentHigh = Math.max(...bars.slice(-5).map((b) => b.h));
+        const price = last.c;
+        let stop = null;
+        let target = null;
+        let rr = null;
+        if (direction === "bearish") {
+          stop = Math.max(last.h, recentHigh) * 1.01;
+          target = priorLow;
+          if (target >= price) target = price - atrLast * 2;
+          rr = stop > price ? (price - target) / (stop - price) : null;
+        } else {
+          stop = Math.min(last.l, recentLow) * 0.99;
+          target = priorHigh;
+          if (target <= price) target = price + atrLast * 2;
+          rr = price > stop ? (target - price) / (price - stop) : null;
+        }
+        const changePct = item.changePct != null && Number.isFinite(item.changePct) ? item.changePct : prev && prev.c ? (last.c - prev.c) / prev.c * 100 : 0;
+        return {
+          symbol: item.symbol,
+          code: item.code,
+          name: item.name,
+          assetType: item.assetType,
+          market: item.market,
+          date: last.t,
+          price: round(last.c, 3),
+          changePct: round(changePct, 2),
+          amount: round(item.amount, 0),
+          turnover: round(item.turnover, 2),
+          direction,
+          score: round(score, 1),
+          tags,
+          reasons: reasons.slice(0, 4),
+          metrics: {
+            rsi: round(rsiLast, 1),
+            macdHist: round(ind.macd.hist[n - 1], 4),
+            macdDif: round(ind.macd.dif[n - 1], 4),
+            force: round(ind.force[n - 1], 2),
+            volumeRatio: round(volRatio, 2),
+            atr: round(atrLast, 3),
+            prior20Low: round(priorLow, 3),
+            prior20High: round(priorHigh, 3),
+            recentLow: round(recentLow, 3),
+            recentHigh: round(recentHigh, 3),
+            closePos: round(closePos, 3),
+            lowerShadow: round(lowerShadow, 3),
+            upperShadow: round(upperShadow, 3),
+            stop: round(stop, 3),
+            target: round(target, 3),
+            riskReward: round(rr, 2),
+            divergence: {
+              bull: div.bull,
+              bear: div.bear,
+              bullNames: div.bullNames,
+              bearNames: div.bearNames
+            },
+            falseBreakdown,
+            falseBreakout
+          }
+        };
+      }
+      async function mapLimit(list, limit, fn) {
+        const out = new Array(list.length);
+        let next = 0;
+        const workers = new Array(Math.min(limit, list.length || 1)).fill(0).map(async () => {
+          while (true) {
+            const i = next++;
+            if (i >= list.length) return;
+            out[i] = await fn(list[i], i);
+          }
+        });
+        await Promise.all(workers);
+        return out;
+      }
+      async function scanMarket2({ fetchText, onProgress, limits = {} } = {}) {
+        if (typeof fetchText !== "function") throw new Error("\u7F3A\u5C11 fetchText");
+        const progress = typeof onProgress === "function" ? onProgress : () => {
+        };
+        const warnings = [];
+        const maxByType = { ...DEFAULT_LIMITS, ...limits || {} };
+        progress({ phase: "start", message: "\u6B63\u5728\u83B7\u53D6\u5168\u5E02\u573A\u80A1\u7968/ETF/\u53EF\u8F6C\u503A\u5FEB\u7167\u2026" });
+        const nodeResults = await Promise.all(
+          NODES.map(async (spec) => {
+            const items = await loadUniverseNode(spec, fetchText, progress, warnings);
+            return { spec, items };
+          })
+        );
+        const universeCounts = {};
+        const allItems = [];
+        for (const { spec, items } of nodeResults) {
+          universeCounts[spec.assetType] = items.length;
+          allItems.push(...items);
+        }
+        if (!allItems.length) throw new Error("\u5168\u5E02\u573A\u5FEB\u7167\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5");
+        progress({ phase: "prefilter", message: `\u5FEB\u7167 ${allItems.length} \u53EA\uFF0C\u6B63\u5728\u521D\u7B5B\u5019\u9009\u2026` });
+        const candidates = [];
+        const candidateCounts = {};
+        for (const { spec, items } of nodeResults) {
+          const picked = selectCandidates(items, spec, Math.max(1, Number(maxByType[spec.assetType]) || spec.limit), warnings);
+          candidateCounts[spec.assetType] = picked.length;
+          candidates.push(...picked);
+        }
+        if (!candidates.length) throw new Error("\u521D\u7B5B\u6CA1\u6709\u627E\u5230\u7B26\u5408\u6761\u4EF6\u7684\u5019\u9009\u6807\u7684\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5");
+        progress({ phase: "kline", done: 0, total: candidates.length, message: `\u521D\u7B5B ${candidates.length} \u53EA\uFF0C\u6B63\u5728\u7CBE\u626B\u65E5K\u7EBF\u2026` });
+        let done = 0;
+        let failed = 0;
+        const analyzed = [];
+        await mapLimit(candidates, 6, async (item) => {
+          try {
+            const bars = await fetchTencentDaily(item.symbol, fetchText, 120);
+            const res = analyzeBars(item, bars);
+            if (res) analyzed.push(res);
+          } catch {
+            failed++;
+          }
+          done++;
+          if (done % 4 === 0 || done === candidates.length) {
+            progress({
+              phase: "kline",
+              done,
+              total: candidates.length,
+              message: `\u6B63\u5728\u7CBE\u626B\u65E5K\u7EBF ${done}/${candidates.length}\u2026`
+            });
+          }
+        });
+        analyzed.sort((a, b) => b.score - a.score);
+        const results = analyzed.slice(0, MAX_RESULTS);
+        const latestDate = results.reduce((max, r) => r.date && r.date > max ? r.date : max, "");
+        progress({ phase: "done", total: results.length, message: `\u626B\u63CF\u5B8C\u6210\uFF0C\u627E\u5230 ${results.length} \u4E2A\u80CC\u79BB/\u5047\u7A81\u7834\u673A\u4F1A` });
+        return {
+          asof: latestDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+          scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          universe: universeCounts,
+          universeTotal: allItems.length,
+          candidates: candidateCounts,
+          candidateTotal: candidates.length,
+          analyzed: analyzed.length,
+          failed,
+          results,
+          warnings
+        };
+      }
+      module.exports = {
+        classifyAssetType,
+        parseSinaList,
+        prefilterItem,
+        selectCandidates,
+        fetchTencentDaily,
+        analyzeBars,
+        scanMarket: scanMarket2
+      };
+    }
+  });
+
   // src/backend/market.js
   var require_market = __commonJS({
     "src/backend/market.js"(exports, module) {
@@ -3478,6 +4042,7 @@ ${conclusion}`,
   var { loadCbList, loadCbRating, loadCbVolatility } = require_convertible();
   var { chatWithAgent } = require_ai();
   var { loadBottomData } = require_bottom();
+  var { scanMarket } = require_scanner();
   var {
     directCandidate,
     normalizeStockInput,
@@ -3509,6 +4074,22 @@ ${conclusion}`,
   }
   function browserFetchText(url, opts = {}) {
     return fetchWithTimeout(url, opts);
+  }
+  function browserScanFetchText(url, opts = {}) {
+    if (url.startsWith("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData")) {
+      try {
+        const u = new URL(url);
+        const node = u.searchParams.get("node") || "";
+        const page = u.searchParams.get("page") || "1";
+        return fetchWithTimeout(
+          `${window.__ttsBackendUrl()}/api/scan/list?node=${encodeURIComponent(node)}&page=${encodeURIComponent(page)}`,
+          opts
+        );
+      } catch {
+        return browserFetchText(url, opts);
+      }
+    }
+    return browserFetchText(url, opts);
   }
   function searchTencentJsonp(query) {
     return new Promise((resolve, reject) => {
@@ -3733,6 +4314,20 @@ ${conclusion}`,
     async cbVolatility(stockCode) {
       try {
         return { ok: true, data: await loadCbVolatility(stockCode) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async scanRun(payload, onProgress) {
+      try {
+        return {
+          ok: true,
+          data: await scanMarket({
+            fetchText: browserScanFetchText,
+            limits: payload?.limits || {},
+            onProgress
+          })
+        };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }

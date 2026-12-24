@@ -9,11 +9,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.6.3" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.6.3" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.6.3" />
+  <link rel="manifest" href="manifest.json?v=1.7.0" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.7.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.7.0" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.6.3" />
+  <link rel="stylesheet" href="styles.css?v=1.7.0" />
 </head>
 <body>
   <header class="topbar">
@@ -55,6 +55,7 @@
       <div id="suggestions" class="suggestions hidden"></div>
     </div>
 
+    <button id="scanOpenBtn" class="cb-entry scan-entry" type="button">机会扫描</button>
     <button id="bottomOpenBtn" class="cb-entry bottom-entry" type="button">底部追踪</button>
     <button id="cbOpenBtn" class="cb-entry" type="button">双低可转债</button>
     <button id="aiOpenBtn" class="cb-entry ai-entry" type="button">AI 助手</button>
@@ -351,6 +352,29 @@
     </div>
   </div>
 
+  <div id="scanModal" class="cb-modal scan-modal hidden" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+    <div class="cb-backdrop" data-scan-close></div>
+    <div class="cb-dialog scan-dialog">
+      <div class="cb-head scan-head">
+        <div>
+          <h2 id="scanTitle">机会扫描 · 背离 + 假突破</h2>
+          <div class="cb-sub">量化《以交易为生》思路：全市场扫描股票 / ETF / 可转债，寻找底背离、顶背离与假跌破、假突破的交易机会。</div>
+        </div>
+        <div class="cb-head-actions">
+          <button id="scanRefreshBtn" class="btn-primary" type="button">开始扫描</button>
+          <button id="scanCloseBtn" class="btn-ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div id="scanHint" class="cb-hint">点击“开始扫描”，先用全市场快照初筛，再对候选标的做日K线背离与假突破精扫。</div>
+      <div id="scanLoading" class="cb-loading hidden">
+        <div class="spinner"></div>
+        <div id="scanLoadingText" class="cb-loading-text">正在扫描全市场…</div>
+      </div>
+      <div id="scanContent" class="scan-content hidden"></div>
+      <div class="cb-foot">扫描结果基于公开日线数据与固定规则量化，仅用于研究复盘，不构成投资建议；假突破/背离存在失败可能，请结合三重过滤网与止损纪律。</div>
+    </div>
+  </div>
+
   <div id="bottomModal" class="cb-modal bottom-modal hidden" role="dialog" aria-modal="true" aria-labelledby="bottomTitle">
     <div class="cb-backdrop" data-bottom-close></div>
     <div class="cb-dialog bottom-dialog">
@@ -450,15 +474,16 @@
     <div class="ai-foot">AI 回答仅供参考，不构成投资建议；行情与新闻请以交易所及公司公告为准。</div>
   </aside>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.6.3"></script>
-  <script src="api-web.js?v=1.6.3"></script>
-  <script src="alert-config.js?v=1.6.3"></script>
-  <script src="app.js?v=1.6.3"></script>
-  <script src="alerts.js?v=1.6.3"></script>
-  <script src="cb.js?v=1.6.3"></script>
-  <script src="ai.js?v=1.6.3"></script>
-  <script src="bottom.js?v=1.6.3"></script>
-  <script src="account.js?v=1.6.3"></script>
-  <script src="journal.js?v=1.6.3"></script>
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.7.0"></script>
+  <script src="api-web.js?v=1.7.0"></script>
+  <script src="alert-config.js?v=1.7.0"></script>
+  <script src="app.js?v=1.7.0"></script>
+  <script src="alerts.js?v=1.7.0"></script>
+  <script src="cb.js?v=1.7.0"></script>
+  <script src="ai.js?v=1.7.0"></script>
+  <script src="bottom.js?v=1.7.0"></script>
+  <script src="account.js?v=1.7.0"></script>
+  <script src="journal.js?v=1.7.0"></script>
+  <script src="scan.js?v=1.7.0"></script>
 </body>
 </html>

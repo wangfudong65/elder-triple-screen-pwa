@@ -1,7 +1,7 @@
 'use strict';
 
-const CACHE = 'elder-ts-1.6.3-alerts1';
-const ASSET_VERSION = '1.6.3';
+const CACHE = 'elder-ts-1.7.0-alerts1';
+const ASSET_VERSION = '1.7.0';
 const asset = (p) => `${p}?v=${ASSET_VERSION}`;
 const PRECACHE = [
   './',
@@ -13,6 +13,7 @@ const PRECACHE = [
   asset('./bottom.js'),
   asset('./account.js'),
   asset('./journal.js'),
+  asset('./scan.js'),
   asset('./api-web.js'),
   asset('./alert-config.js'),
   asset('./alerts.js'),
