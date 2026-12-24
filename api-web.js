@@ -3674,7 +3674,7 @@ ${conclusion}`,
       "use strict";
       var LOF_LIST = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
       var FUND_QUOTE_BASE = "https://hq.sinajs.cn/list=";
-      var FUND_STATUS_BASE = "https://api.fund.eastmoney.com/f10/lsjz";
+      var FUND_STATUS_BASE = "https://fund.eastmoney.com/Data/Fund_JJJZ_Data.aspx?t=8&page=1,30000&js=reData&sort=fcode,asc&onlySale=0";
       var DEFAULT_COST = Object.freeze({
         purchaseFee: 0.15,
         // 场外申购费（第三方平台一折常见 0.1%~0.15%）
@@ -3683,7 +3683,6 @@ ${conclusion}`,
         impact: 0.2
         // 冲击成本/滑点预留
       });
-      var STATUS_LIMIT = 30;
       var MAX_RESULTS = 400;
       var round = (v, digits = 2) => {
         if (v == null || !Number.isFinite(Number(v))) return null;
@@ -3837,42 +3836,59 @@ ${conclusion}`,
         }
         return out;
       }
-      async function fetchLofStatus(code, fetchText) {
-        const url = `${FUND_STATUS_BASE}?fundCode=${encodeURIComponent(code)}&pageIndex=1&pageSize=1`;
-        const text = await fetchText(url, { timeout: 1e4, referer: "https://fundf10.eastmoney.com/" });
-        const json = JSON.parse(text);
-        const r = json?.Data?.LSJZList?.[0];
-        if (!r) return null;
-        return {
-          fsrq: String(r.FSRQ || ""),
-          dwjz: num(r.DWJZ),
-          sgzt: String(r.SGZT || "").trim(),
-          shzt: String(r.SHZT || "").trim()
-        };
+      function formatDailyLimit(v) {
+        if (v == null || !Number.isFinite(Number(v))) return "\u2014";
+        const n = Number(v);
+        if (n >= 1e9) return "\u4E0D\u9650";
+        if (n <= 0) return "0\u5143";
+        if (n >= 1e8) return `${(n / 1e8).toFixed(2)}\u4EBF`;
+        if (n >= 1e4) {
+          const w = n / 1e4;
+          return `${w >= 100 ? w.toFixed(0) : w.toFixed(1).replace(/\.0$/, "")}\u4E07`;
+        }
+        return `${Math.round(n)}\u5143`;
       }
-      async function fetchStatuses(codes, fetchText, onProgress, warnings) {
+      function parsePurchaseStatusText(text) {
         const out = {};
-        let done = 0;
-        let next = 0;
-        const workers = new Array(Math.min(6, codes.length || 1)).fill(0).map(async () => {
-          while (true) {
-            const i = next++;
-            if (i >= codes.length) return;
-            const code = codes[i];
-            try {
-              const st = await fetchLofStatus(code, fetchText);
-              if (st) out[code] = st;
-            } catch {
-            }
-            done++;
-            if (onProgress && (done % 3 === 0 || done === codes.length)) {
-              onProgress({ phase: "status", done, total: codes.length, message: `\u6B63\u5728\u6838\u67E5\u7533\u8D2D\u72B6\u6001 ${done}/${codes.length}\u2026` });
-            }
-          }
-        });
-        await Promise.all(workers);
-        if (!Object.keys(out).length && codes.length && warnings) warnings.push("\u7533\u8D2D\u72B6\u6001\u83B7\u53D6\u5931\u8D25\uFF0C\u5019\u9009\u6807\u7684\u8BF7\u4EE5\u4EA4\u6613\u5E73\u53F0\u4E3A\u51C6");
+        const re = /\["(\d{6})","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)","([^"]*)"\]/g;
+        let m;
+        while (m = re.exec(String(text || ""))) {
+          const code = m[1];
+          const minBuy = num(m[9]);
+          const dailyLimit = num(m[10]);
+          const feeStr = String(m[13] || "").replace("%", "").trim();
+          const fee = num(feeStr);
+          out[code] = {
+            code,
+            name: String(m[2] || "").trim(),
+            fundType: String(m[3] || "").trim(),
+            nav: num(m[4]),
+            navDate: String(m[5] || "").trim(),
+            sgzt: String(m[6] || "").trim(),
+            shzt: String(m[7] || "").trim(),
+            nextOpen: String(m[8] || "").trim(),
+            minBuy,
+            dailyLimit,
+            dailyLimitText: formatDailyLimit(dailyLimit),
+            fee
+          };
+        }
         return out;
+      }
+      async function fetchStatusMap(fetchText, onProgress, warnings) {
+        try {
+          const text = await fetchText(FUND_STATUS_BASE, {
+            timeout: 3e4,
+            referer: "https://fund.eastmoney.com/Fund_sgzt_bzdm.html"
+          });
+          const map = parsePurchaseStatusText(text);
+          if (!Object.keys(map).length) throw new Error("\u7533\u8D2D\u72B6\u6001\u6570\u636E\u4E3A\u7A7A");
+          if (onProgress) onProgress({ phase: "status", message: `\u5DF2\u83B7\u53D6 ${Object.keys(map).length} \u53EA\u57FA\u91D1\u7533\u8D2D\u72B6\u6001\u4E0E\u65E5\u9650\u989D` });
+          return map;
+        } catch (e) {
+          if (warnings) warnings.push(`\u7533\u8D2D\u72B6\u6001/\u65E5\u9650\u989D\u83B7\u53D6\u5931\u8D25\uFF1A${e.message || e}`);
+          return {};
+        }
       }
       function resolveCost(cost = {}) {
         const purchaseFee = num(cost.purchaseFee);
@@ -3923,12 +3939,15 @@ ${conclusion}`,
         } else if (limited && premium > 0) {
           category = "\u9650\u8D2D";
         }
+        const dailyLimit = statusInfo?.dailyLimit != null ? Number(statusInfo.dailyLimit) : null;
+        const dailyLimitText = statusInfo?.dailyLimitText || formatDailyLimit(dailyLimit);
         const riskFlags = [];
         if (premium >= 10) riskFlags.push("\u9AD8\u6EA2\u4EF7\u98CE\u9669");
         if (navInfo.scale != null && navInfo.scale < 1) riskFlags.push("\u8FF7\u4F60\u57FA\u91D1(<1\u4EBF)");
         if (item.amount < 5e6) riskFlags.push("\u6210\u4EA4\u989D\u504F\u4F4E");
         const lagDays = daysBetween(navInfo.navDate);
         if (lagDays != null && lagDays > 4) riskFlags.push(`\u51C0\u503C\u6EDE\u540E${lagDays}\u5929`);
+        if (dailyLimit != null && dailyLimit > 0 && dailyLimit <= 1e4) riskFlags.push(`\u65E5\u9650\u989D\u4EC5${formatDailyLimit(dailyLimit)}`);
         if (/QDII|原油|黄金|白银|期货|商品|标普|纳指|纳斯达克|日经|恒生|海外|全球|美元|油气/i.test(item.name)) {
           riskFlags.push("\u8DE8\u5883/\u5546\u54C1\uFF1AT+2/T+3\u3001\u9650\u8D2D\u6216\u9000\u5E02\u98CE\u9669");
         }
@@ -3959,6 +3978,12 @@ ${conclusion}`,
           statusKnown,
           sgzt,
           shzt: statusInfo?.shzt || "",
+          dailyLimit,
+          dailyLimitText,
+          minBuy: statusInfo?.minBuy != null ? round(statusInfo.minBuy, 2) : null,
+          purchaseFee: statusInfo?.fee != null ? round(statusInfo.fee, 3) : null,
+          fundType: statusInfo?.fundType || "",
+          nextOpen: statusInfo?.nextOpen || "",
           riskFlags
         };
       }
@@ -3985,10 +4010,9 @@ ${conclusion}`,
           if (res) preliminary.push({ item, navInfo, res });
         }
         if (!preliminary.length) throw new Error("\u672A\u83B7\u53D6\u5230\u6709\u6548 LOF \u51C0\u503C\u6570\u636E\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5");
-        preliminary.sort((a, b) => b.res.netPremium - a.res.netPremium);
-        const statusCodes = preliminary.slice(0, STATUS_LIMIT).map((x) => x.item.code);
-        progress({ phase: "status", done: 0, total: statusCodes.length, message: `\u6B63\u5728\u6838\u67E5\u51C0\u6EA2\u4EF7\u9760\u524D\u7684 ${statusCodes.length} \u53EA LOF \u7533\u8D2D\u72B6\u6001\u2026` });
-        const statusMap = await fetchStatuses(statusCodes, fetchText, progress, warnings);
+        progress({ phase: "status", message: "\u6B63\u5728\u83B7\u53D6\u5168\u5E02\u573A\u57FA\u91D1\u7533\u8D2D\u72B6\u6001\u4E0E\u6BCF\u65E5\u9650\u989D\u2026" });
+        const statusMap = await fetchStatusMap(fetchText, progress, warnings);
+        const statusMatched = preliminary.filter((x) => statusMap[x.item.code]).length;
         const results = preliminary.map(({ item, navInfo }) => analyzeLof(item, navInfo, statusMap[item.code] || null, resolvedCost)).filter(Boolean).sort((a, b) => b.netPremium - a.netPremium).slice(0, MAX_RESULTS);
         const counts = {
           recommended: 0,
@@ -4016,8 +4040,8 @@ ${conclusion}`,
           total: universe.length,
           analyzed: results.length,
           navMissing,
-          statusChecked: Object.keys(statusMap).length,
-          statusLimit: STATUS_LIMIT,
+          statusChecked: statusMatched,
+          statusTotal: results.length,
           cost: resolvedCost,
           costPct: resolvedCost.total,
           counts,
@@ -4029,7 +4053,8 @@ ${conclusion}`,
         DEFAULT_COST,
         parseLofList,
         parseFundNavText,
-        fetchLofStatus,
+        parsePurchaseStatusText,
+        formatDailyLimit,
         resolveCost,
         analyzeLof,
         scanLof: scanLof2
@@ -4445,24 +4470,58 @@ ${conclusion}`,
   function browserFetchText(url, opts = {}) {
     return fetchWithTimeout(url, opts);
   }
+  function loadPurchaseStatusScript() {
+    return new Promise((resolve, reject) => {
+      try {
+        delete window.reData;
+      } catch {
+        window.reData = void 0;
+      }
+      const old = document.querySelector("script[data-lof-status]");
+      if (old) old.remove();
+      const s = document.createElement("script");
+      s.dataset.lofStatus = "1";
+      s.src = "https://fund.eastmoney.com/Data/Fund_JJJZ_Data.aspx?t=8&page=1,30000&js=reData&sort=fcode,asc&onlySale=0&_=" + Date.now();
+      let done = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (s.parentNode) s.parentNode.removeChild(s);
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error("\u7533\u8D2D\u72B6\u6001\u6570\u636E\u52A0\u8F7D\u8D85\u65F6"));
+      }, 3e4);
+      s.onload = () => {
+        if (done) return;
+        done = true;
+        const data = window.reData;
+        cleanup();
+        if (!data || !Array.isArray(data.datas)) {
+          reject(new Error("\u7533\u8D2D\u72B6\u6001\u6570\u636E\u683C\u5F0F\u5F02\u5E38"));
+        } else {
+          resolve(JSON.stringify(data));
+        }
+      };
+      s.onerror = () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        reject(new Error("\u7533\u8D2D\u72B6\u6001\u6570\u636E\u52A0\u8F7D\u5931\u8D25"));
+      };
+      document.head.appendChild(s);
+    });
+  }
   function browserLofFetchText(url, opts = {}) {
+    if (url.startsWith("https://fund.eastmoney.com/Data/Fund_JJJZ_Data.aspx")) {
+      return loadPurchaseStatusScript();
+    }
     if (url.startsWith("https://hq.sinajs.cn/list=f_")) {
       try {
         const codes = url.slice("https://hq.sinajs.cn/list=".length).split(",").map((s) => s.replace(/^f_/, "").trim()).filter((s) => /^\d{6}$/.test(s));
         return fetchWithTimeout(
           `${window.__ttsBackendUrl()}/api/lof/nav?codes=${encodeURIComponent(codes.join(","))}`,
-          opts
-        );
-      } catch {
-        return browserFetchText(url, opts);
-      }
-    }
-    if (url.startsWith("https://api.fund.eastmoney.com/f10/lsjz?")) {
-      try {
-        const u = new URL(url);
-        const code = u.searchParams.get("fundCode") || "";
-        return fetchWithTimeout(
-          `${window.__ttsBackendUrl()}/api/lof/status?code=${encodeURIComponent(code)}`,
           opts
         );
       } catch {

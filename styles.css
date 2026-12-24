@@ -1931,3 +1931,6 @@ body.cb-open { overflow: hidden; }
   .lof-table-wrap { max-height: none; }
   .lof-table { min-width: 1040px; }
 }
+
+.lof-limit { color: var(--text-dim); font-family: var(--mono); }
+.lof-limit.low { color: #f3cf6b; }

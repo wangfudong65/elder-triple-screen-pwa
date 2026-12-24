@@ -86,7 +86,7 @@
       `<div class="scan-summary-sub">` +
       `数据时间 ${e(d.asof || '—')}${d.ticktime ? ` ${e(d.ticktime)}` : ''} · 扫描时间 ${e(time || '—')} · ` +
       `成本假设：申购费 ${fmtNum(cost.purchaseFee, 2)}% + 卖出佣金 ${fmtNum(cost.sellCommission, 2)}% + 冲击成本 ${fmtNum(cost.impact, 2)}% = <b>${fmtNum(d.costPct, 2)}%</b> · ` +
-      `已核查申购状态 ${d.statusChecked || 0}/${d.statusLimit || 0} 只（净溢价靠前候选）` +
+      `申购状态与日限额覆盖 ${d.statusChecked || 0}/${d.statusTotal || d.analyzed || 0} 只` +
       `</div>` +
       warnings +
       `</div>`
@@ -166,6 +166,7 @@
           `<td class="num">${fmtWan(r.amountWan)}</td>` +
           `<td class="num">${isNum(r.scale) ? fmtNum(r.scale, 2) : '—'}</td>` +
           `<td><span class="lof-status ${statusCls}">${e(r.statusKnown ? r.status : '需确认')}</span></td>` +
+          `<td class="num lof-limit ${r.dailyLimit != null && r.dailyLimit > 0 && r.dailyLimit <= 10000 ? 'low' : ''}" title="起购 ${isNum(r.minBuy) ? r.minBuy + '元' : '—'} · 申购费 ${isNum(r.purchaseFee) ? r.purchaseFee + '%' : '—'}">${e(r.dailyLimitText || '—')}</td>` +
           `<td class="lof-risk-cell">${risk}</td>` +
           `<td><button type="button" class="btn-primary lof-view" data-code="${e(r.code)}">查看K线</button></td>` +
           `</tr>`
@@ -186,6 +187,7 @@
       th('amount', '成交额', 'num') +
       th('scale', '规模(亿)', 'num') +
       `<th>申购状态</th>` +
+      th('dailyLimit', '日限额', 'num') +
       `<th>风险提示</th>` +
       `<th></th>` +
       `</tr></thead>` +
@@ -207,6 +209,7 @@
         `<div><b>净溢价</b><span>溢价率扣除申购费、卖出佣金、冲击成本后的预估空间；默认总成本 0.38%，可在 <code>src/backend/lof.js</code> 调整。</span></div>` +
         `<div><b>推荐申购</b><span>净溢价 ≥ 4%，且昨日净溢价 &lt; 3%，并且最新申购状态为开放申购；避免已经持续高溢价、申购受限的品种。</span></div>` +
         `<div><b>风险分级</b><span>谨慎申购、观察、暂停申购、限购；同时提示高溢价、迷你基金、成交额偏低、净值滞后、跨境/商品 LOF 退市与 T+2/T+3 风险。</span></div>` +
+        `<div><b>每日申购限额</b><span>取自东方财富基金申购状态表，显示日累计限定金额；“不限”表示当前无单日限额，金额较小会以风险标签提示。</span></div>` +
         `</div>` +
         `<p class="scan-empty-tip">点击右上角「开始监控」，将获取全部场内 LOF 实时价格、单位净值与申购状态。</p>` +
         `</div>`;
