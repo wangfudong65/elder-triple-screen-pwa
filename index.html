@@ -9,11 +9,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="三重过滤网" />
-  <link rel="manifest" href="manifest.json?v=1.7.0" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.7.0" />
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.7.0" />
+  <link rel="manifest" href="manifest.json?v=1.8.0" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=1.8.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=1.8.0" />
   <title>三重过滤网 · Elder Triple Screen</title>
-  <link rel="stylesheet" href="styles.css?v=1.7.0" />
+  <link rel="stylesheet" href="styles.css?v=1.8.0" />
 </head>
 <body>
   <header class="topbar">
@@ -55,6 +55,7 @@
       <div id="suggestions" class="suggestions hidden"></div>
     </div>
 
+    <button id="lofOpenBtn" class="cb-entry lof-entry" type="button">LOF溢价</button>
     <button id="scanOpenBtn" class="cb-entry scan-entry" type="button">机会扫描</button>
     <button id="bottomOpenBtn" class="cb-entry bottom-entry" type="button">底部追踪</button>
     <button id="cbOpenBtn" class="cb-entry" type="button">双低可转债</button>
@@ -352,6 +353,29 @@
     </div>
   </div>
 
+  <div id="lofModal" class="cb-modal lof-modal hidden" role="dialog" aria-modal="true" aria-labelledby="lofTitle">
+    <div class="cb-backdrop" data-lof-close></div>
+    <div class="cb-dialog lof-dialog">
+      <div class="cb-head lof-head">
+        <div>
+          <h2 id="lofTitle">LOF 净溢价监控</h2>
+          <div class="cb-sub">监控场内 LOF 价格相对单位净值的溢价，扣除预估申购/卖出成本后给出净溢价与申购状态分级。</div>
+        </div>
+        <div class="cb-head-actions">
+          <button id="lofRefreshBtn" class="btn-primary" type="button">开始监控</button>
+          <button id="lofCloseBtn" class="btn-ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div id="lofHint" class="cb-hint">净溢价 = (场内价 / 单位净值 - 1) - 摩擦成本（默认申购费 0.15% + 卖出佣金 0.03% + 冲击成本 0.20% = 0.38%）。</div>
+      <div id="lofLoading" class="cb-loading hidden">
+        <div class="spinner"></div>
+        <div id="lofLoadingText" class="cb-loading-text">正在获取 LOF 列表与实时行情…</div>
+      </div>
+      <div id="lofContent" class="lof-content hidden"></div>
+      <div class="cb-foot">净溢价为估算值，申购状态仅核查净溢价靠前的候选标的；LOF 场外申购通常 T+1 确认、T+2/T+3 转场内，存在时间差、限购与退市风险，不构成投资建议。</div>
+    </div>
+  </div>
+
   <div id="scanModal" class="cb-modal scan-modal hidden" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
     <div class="cb-backdrop" data-scan-close></div>
     <div class="cb-dialog scan-dialog">
@@ -474,16 +498,17 @@
     <div class="ai-foot">AI 回答仅供参考，不构成投资建议；行情与新闻请以交易所及公司公告为准。</div>
   </aside>
 
-  <script src="vendor/lightweight-charts.standalone.production.js?v=1.7.0"></script>
-  <script src="api-web.js?v=1.7.0"></script>
-  <script src="alert-config.js?v=1.7.0"></script>
-  <script src="app.js?v=1.7.0"></script>
-  <script src="alerts.js?v=1.7.0"></script>
-  <script src="cb.js?v=1.7.0"></script>
-  <script src="ai.js?v=1.7.0"></script>
-  <script src="bottom.js?v=1.7.0"></script>
-  <script src="account.js?v=1.7.0"></script>
-  <script src="journal.js?v=1.7.0"></script>
-  <script src="scan.js?v=1.7.0"></script>
+  <script src="vendor/lightweight-charts.standalone.production.js?v=1.8.0"></script>
+  <script src="api-web.js?v=1.8.0"></script>
+  <script src="alert-config.js?v=1.8.0"></script>
+  <script src="app.js?v=1.8.0"></script>
+  <script src="alerts.js?v=1.8.0"></script>
+  <script src="cb.js?v=1.8.0"></script>
+  <script src="ai.js?v=1.8.0"></script>
+  <script src="bottom.js?v=1.8.0"></script>
+  <script src="account.js?v=1.8.0"></script>
+  <script src="journal.js?v=1.8.0"></script>
+  <script src="scan.js?v=1.8.0"></script>
+  <script src="lof.js?v=1.8.0"></script>
 </body>
 </html>

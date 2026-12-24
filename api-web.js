@@ -3668,6 +3668,375 @@ ${conclusion}`,
     }
   });
 
+  // src/backend/lof.js
+  var require_lof = __commonJS({
+    "src/backend/lof.js"(exports, module) {
+      "use strict";
+      var LOF_LIST = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData";
+      var FUND_QUOTE_BASE = "https://hq.sinajs.cn/list=";
+      var FUND_STATUS_BASE = "https://api.fund.eastmoney.com/f10/lsjz";
+      var DEFAULT_COST = Object.freeze({
+        purchaseFee: 0.15,
+        // 场外申购费（第三方平台一折常见 0.1%~0.15%）
+        sellCommission: 0.03,
+        // 场内卖出佣金（万三）
+        impact: 0.2
+        // 冲击成本/滑点预留
+      });
+      var STATUS_LIMIT = 30;
+      var MAX_RESULTS = 400;
+      var round = (v, digits = 2) => {
+        if (v == null || !Number.isFinite(Number(v))) return null;
+        const p = 10 ** digits;
+        return Math.round(Number(v) * p) / p;
+      };
+      var num = (v) => {
+        if (v == null || v === "") return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      };
+      function normalizeSymbol(raw) {
+        const symbol = String(raw || "").toLowerCase().trim();
+        if (!/^(sh|sz)\d{6}$/.test(symbol)) return null;
+        return {
+          symbol,
+          code: symbol.slice(2),
+          market: symbol.startsWith("sh") ? "\u6CAA" : "\u6DF1"
+        };
+      }
+      function parseLofList(rows) {
+        const out = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const r of Array.isArray(rows) ? rows : []) {
+          if (!r || !r.symbol) continue;
+          const base = normalizeSymbol(r.symbol);
+          if (!base || seen.has(base.code)) continue;
+          const price = num(r.trade);
+          const prevClose = num(r.settlement);
+          if (price == null || price <= 0 || prevClose == null || prevClose <= 0) continue;
+          const open = num(r.open);
+          const high = num(r.high);
+          const low = num(r.low);
+          const volume = num(r.volume) || 0;
+          const amount = num(r.amount) || 0;
+          if (volume <= 0 || amount <= 0 || open == null || high == null || low == null) continue;
+          const changePct = num(r.changepercent);
+          seen.add(base.code);
+          out.push({
+            ...base,
+            name: String(r.name || base.code).trim(),
+            price,
+            prevClose,
+            open,
+            high,
+            low,
+            volume,
+            amount,
+            turnover: num(r.turnoverratio),
+            changePct: changePct != null ? changePct : (price - prevClose) / prevClose * 100,
+            ticktime: String(r.ticktime || "")
+          });
+        }
+        return out;
+      }
+      async function fetchLofPage(page, fetchText) {
+        const url = `${LOF_LIST}?page=${page}&num=100&sort=symbol&asc=1&node=lof_hq_fund`;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const text = await fetchText(url, { timeout: 12e3, referer: "https://finance.sina.com.cn/" });
+            const json = JSON.parse(text);
+            return Array.isArray(json) ? json : [];
+          } catch (e) {
+            lastErr = e;
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+        throw lastErr;
+      }
+      async function loadLofUniverse(fetchText, onProgress, warnings) {
+        const items = [];
+        let page = 1;
+        const maxPages = 10;
+        while (page <= maxPages) {
+          const pages = [page, page + 1, page + 2, page + 3].filter((p) => p <= maxPages);
+          const settled = await Promise.all(
+            pages.map(async (p) => {
+              try {
+                return await fetchLofPage(p, fetchText);
+              } catch (e) {
+                if (p === 1) warnings.push(`LOF \u5217\u8868\u7B2C 1 \u9875\u83B7\u53D6\u5931\u8D25\uFF1A${e.message || e}`);
+                return null;
+              }
+            })
+          );
+          let ended = false;
+          for (const rows of settled) {
+            if (rows == null || !rows.length) {
+              ended = true;
+              break;
+            }
+            items.push(...parseLofList(rows));
+            if (rows.length < 100) {
+              ended = true;
+              break;
+            }
+          }
+          if (onProgress) onProgress({ phase: "universe", loaded: items.length, page: pages[pages.length - 1], message: `\u6B63\u5728\u83B7\u53D6 LOF \u5217\u8868\uFF08\u5DF2\u83B7\u53D6 ${items.length} \u53EA\uFF09\u2026` });
+          if (ended) break;
+          page += pages.length;
+        }
+        return items;
+      }
+      function parseFundNavText(text) {
+        const out = {};
+        const re = /var\s+hq_str_f_(\d{6})="([^"]*)"/g;
+        let m;
+        while (m = re.exec(String(text || ""))) {
+          const code = m[1];
+          const parts = m[2].split(",");
+          if (parts.length < 6) continue;
+          const nav = num(parts[1]);
+          const accNav = num(parts[2]);
+          const prevNav = num(parts[3]);
+          const navDate = String(parts[4] || "").trim();
+          const scale = num(parts[5]);
+          if (nav == null || nav <= 0) continue;
+          out[code] = {
+            name: String(parts[0] || "").trim(),
+            nav,
+            accNav,
+            prevNav,
+            navDate: /^\d{4}-\d{2}-\d{2}$/.test(navDate) ? navDate : "",
+            scale
+          };
+        }
+        return out;
+      }
+      async function fetchNavBatch(codes, fetchText) {
+        const url = `${FUND_QUOTE_BASE}${codes.map((c) => `f_${c}`).join(",")}`;
+        const text = await fetchText(url, { timeout: 12e3, referer: "https://finance.sina.com.cn/" });
+        return parseFundNavText(text);
+      }
+      async function fetchAllNavs(codes, fetchText, onProgress, warnings) {
+        const out = {};
+        const chunkSize = 50;
+        let done = 0;
+        for (let i = 0; i < codes.length; i += chunkSize) {
+          const chunk = codes.slice(i, i + chunkSize);
+          try {
+            const map = await fetchNavBatch(chunk, fetchText);
+            Object.assign(out, map);
+          } catch (e) {
+            warnings.push(`\u51C0\u503C\u6279\u6B21\u83B7\u53D6\u5931\u8D25\uFF08${chunk.length} \u53EA\uFF09\uFF1A${e.message || e}`);
+          }
+          done += chunk.length;
+          if (onProgress) {
+            onProgress({ phase: "nav", done: Math.min(done, codes.length), total: codes.length, message: `\u6B63\u5728\u83B7\u53D6\u57FA\u91D1\u51C0\u503C ${Math.min(done, codes.length)}/${codes.length}\u2026` });
+          }
+        }
+        return out;
+      }
+      async function fetchLofStatus(code, fetchText) {
+        const url = `${FUND_STATUS_BASE}?fundCode=${encodeURIComponent(code)}&pageIndex=1&pageSize=1`;
+        const text = await fetchText(url, { timeout: 1e4, referer: "https://fundf10.eastmoney.com/" });
+        const json = JSON.parse(text);
+        const r = json?.Data?.LSJZList?.[0];
+        if (!r) return null;
+        return {
+          fsrq: String(r.FSRQ || ""),
+          dwjz: num(r.DWJZ),
+          sgzt: String(r.SGZT || "").trim(),
+          shzt: String(r.SHZT || "").trim()
+        };
+      }
+      async function fetchStatuses(codes, fetchText, onProgress, warnings) {
+        const out = {};
+        let done = 0;
+        let next = 0;
+        const workers = new Array(Math.min(6, codes.length || 1)).fill(0).map(async () => {
+          while (true) {
+            const i = next++;
+            if (i >= codes.length) return;
+            const code = codes[i];
+            try {
+              const st = await fetchLofStatus(code, fetchText);
+              if (st) out[code] = st;
+            } catch {
+            }
+            done++;
+            if (onProgress && (done % 3 === 0 || done === codes.length)) {
+              onProgress({ phase: "status", done, total: codes.length, message: `\u6B63\u5728\u6838\u67E5\u7533\u8D2D\u72B6\u6001 ${done}/${codes.length}\u2026` });
+            }
+          }
+        });
+        await Promise.all(workers);
+        if (!Object.keys(out).length && codes.length && warnings) warnings.push("\u7533\u8D2D\u72B6\u6001\u83B7\u53D6\u5931\u8D25\uFF0C\u5019\u9009\u6807\u7684\u8BF7\u4EE5\u4EA4\u6613\u5E73\u53F0\u4E3A\u51C6");
+        return out;
+      }
+      function resolveCost(cost = {}) {
+        const purchaseFee = num(cost.purchaseFee);
+        const sellCommission = num(cost.sellCommission);
+        const impact = num(cost.impact);
+        const safe = (v, fallback) => v != null && v >= 0 && v <= 10 ? v : fallback;
+        const resolved = {
+          purchaseFee: safe(purchaseFee, DEFAULT_COST.purchaseFee),
+          sellCommission: safe(sellCommission, DEFAULT_COST.sellCommission),
+          impact: safe(impact, DEFAULT_COST.impact)
+        };
+        resolved.total = round(resolved.purchaseFee + resolved.sellCommission + resolved.impact, 4);
+        return resolved;
+      }
+      function daysBetween(dateStr, today = /* @__PURE__ */ new Date()) {
+        if (!dateStr) return null;
+        const t = Date.parse(`${dateStr}T00:00:00Z`);
+        if (!Number.isFinite(t)) return null;
+        const now = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+        return Math.round((now - t) / 864e5);
+      }
+      function analyzeLof(item, navInfo, statusInfo, cost = resolveCost()) {
+        if (!item || !navInfo || !(navInfo.nav > 0)) return null;
+        const nav = navInfo.nav;
+        const costPct = cost.total;
+        const premium = (item.price - nav) / nav * 100;
+        const netPremium = premium - costPct;
+        let prevPremium = null;
+        let yesterdayNetPremium = null;
+        if (navInfo.prevNav > 0 && item.prevClose > 0) {
+          prevPremium = (item.prevClose - navInfo.prevNav) / navInfo.prevNav * 100;
+          yesterdayNetPremium = prevPremium - costPct;
+        }
+        const sgzt = statusInfo?.sgzt || "";
+        const paused = /暂停/.test(sgzt);
+        const limited = /限制|限大|限购/.test(sgzt);
+        const openStatus = /开放申购/.test(sgzt) && !paused && !limited;
+        const statusKnown = !!sgzt;
+        let category = "\u65E0\u660E\u663E\u7A7A\u95F4";
+        if (netPremium >= 1.5 || premium >= 1.5) {
+          if (paused) category = "\u6682\u505C\u7533\u8D2D";
+          else if (limited) category = "\u9650\u8D2D";
+          else if (netPremium >= 4 && (yesterdayNetPremium == null || yesterdayNetPremium < 3) && openStatus) category = "\u63A8\u8350\u7533\u8D2D";
+          else if (netPremium >= 3) category = "\u8C28\u614E\u7533\u8D2D";
+          else if (netPremium >= 1.5) category = "\u89C2\u5BDF";
+        } else if (paused && premium > 0) {
+          category = "\u6682\u505C\u7533\u8D2D";
+        } else if (limited && premium > 0) {
+          category = "\u9650\u8D2D";
+        }
+        const riskFlags = [];
+        if (premium >= 10) riskFlags.push("\u9AD8\u6EA2\u4EF7\u98CE\u9669");
+        if (navInfo.scale != null && navInfo.scale < 1) riskFlags.push("\u8FF7\u4F60\u57FA\u91D1(<1\u4EBF)");
+        if (item.amount < 5e6) riskFlags.push("\u6210\u4EA4\u989D\u504F\u4F4E");
+        const lagDays = daysBetween(navInfo.navDate);
+        if (lagDays != null && lagDays > 4) riskFlags.push(`\u51C0\u503C\u6EDE\u540E${lagDays}\u5929`);
+        if (/QDII|原油|黄金|白银|期货|商品|标普|纳指|纳斯达克|日经|恒生|海外|全球|美元|油气/i.test(item.name)) {
+          riskFlags.push("\u8DE8\u5883/\u5546\u54C1\uFF1AT+2/T+3\u3001\u9650\u8D2D\u6216\u9000\u5E02\u98CE\u9669");
+        }
+        return {
+          symbol: item.symbol,
+          code: item.code,
+          name: item.name,
+          market: item.market,
+          price: round(item.price, 3),
+          prevClose: round(item.prevClose, 3),
+          changePct: round(item.changePct, 2),
+          amount: round(item.amount, 0),
+          amountWan: round(item.amount / 1e4, 1),
+          turnover: round(item.turnover, 2),
+          ticktime: item.ticktime || "",
+          nav: round(nav, 4),
+          accNav: round(navInfo.accNav, 4),
+          prevNav: round(navInfo.prevNav, 4),
+          navDate: navInfo.navDate || "",
+          scale: round(navInfo.scale, 2),
+          premium: round(premium, 2),
+          netPremium: round(netPremium, 2),
+          prevPremium: round(prevPremium, 2),
+          yesterdayNetPremium: round(yesterdayNetPremium, 2),
+          costPct: round(costPct, 2),
+          category,
+          status: statusKnown ? sgzt : "\u672A\u77E5",
+          statusKnown,
+          sgzt,
+          shzt: statusInfo?.shzt || "",
+          riskFlags
+        };
+      }
+      async function scanLof2({ fetchText, onProgress, cost = {} } = {}) {
+        if (typeof fetchText !== "function") throw new Error("\u7F3A\u5C11 fetchText");
+        const progress = typeof onProgress === "function" ? onProgress : () => {
+        };
+        const warnings = [];
+        const resolvedCost = resolveCost(cost);
+        progress({ phase: "start", message: "\u6B63\u5728\u83B7\u53D6 LOF \u5217\u8868\u4E0E\u5B9E\u65F6\u884C\u60C5\u2026" });
+        const universe = await loadLofUniverse(fetchText, progress, warnings);
+        if (!universe.length) throw new Error("LOF \u5217\u8868\u83B7\u53D6\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5");
+        progress({ phase: "nav", done: 0, total: universe.length, message: `\u5171 ${universe.length} \u53EA LOF\uFF0C\u6B63\u5728\u83B7\u53D6\u57FA\u91D1\u51C0\u503C\u2026` });
+        const navMap = await fetchAllNavs(universe.map((x) => x.code), fetchText, progress, warnings);
+        const preliminary = [];
+        let navMissing = 0;
+        for (const item of universe) {
+          const navInfo = navMap[item.code];
+          if (!navInfo) {
+            navMissing++;
+            continue;
+          }
+          const res = analyzeLof(item, navInfo, null, resolvedCost);
+          if (res) preliminary.push({ item, navInfo, res });
+        }
+        if (!preliminary.length) throw new Error("\u672A\u83B7\u53D6\u5230\u6709\u6548 LOF \u51C0\u503C\u6570\u636E\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5");
+        preliminary.sort((a, b) => b.res.netPremium - a.res.netPremium);
+        const statusCodes = preliminary.slice(0, STATUS_LIMIT).map((x) => x.item.code);
+        progress({ phase: "status", done: 0, total: statusCodes.length, message: `\u6B63\u5728\u6838\u67E5\u51C0\u6EA2\u4EF7\u9760\u524D\u7684 ${statusCodes.length} \u53EA LOF \u7533\u8D2D\u72B6\u6001\u2026` });
+        const statusMap = await fetchStatuses(statusCodes, fetchText, progress, warnings);
+        const results = preliminary.map(({ item, navInfo }) => analyzeLof(item, navInfo, statusMap[item.code] || null, resolvedCost)).filter(Boolean).sort((a, b) => b.netPremium - a.netPremium).slice(0, MAX_RESULTS);
+        const counts = {
+          recommended: 0,
+          cautious: 0,
+          watch: 0,
+          paused: 0,
+          limited: 0,
+          none: 0
+        };
+        for (const r of results) {
+          if (r.category === "\u63A8\u8350\u7533\u8D2D") counts.recommended++;
+          else if (r.category === "\u8C28\u614E\u7533\u8D2D") counts.cautious++;
+          else if (r.category === "\u89C2\u5BDF") counts.watch++;
+          else if (r.category === "\u6682\u505C\u7533\u8D2D") counts.paused++;
+          else if (r.category === "\u9650\u8D2D") counts.limited++;
+          else counts.none++;
+        }
+        const latestNavDate = results.reduce((max, r) => r.navDate && r.navDate > max ? r.navDate : max, "");
+        const latestTick = results.reduce((max, r) => r.ticktime && r.ticktime > max ? r.ticktime : max, "");
+        progress({ phase: "done", total: results.length, message: `\u76D1\u63A7\u5B8C\u6210\uFF1A\u5171 ${results.length} \u53EA LOF\uFF0C\u63A8\u8350\u7533\u8D2D ${counts.recommended} \u53EA` });
+        return {
+          asof: latestNavDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+          scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          ticktime: latestTick,
+          total: universe.length,
+          analyzed: results.length,
+          navMissing,
+          statusChecked: Object.keys(statusMap).length,
+          statusLimit: STATUS_LIMIT,
+          cost: resolvedCost,
+          costPct: resolvedCost.total,
+          counts,
+          results,
+          warnings
+        };
+      }
+      module.exports = {
+        DEFAULT_COST,
+        parseLofList,
+        parseFundNavText,
+        fetchLofStatus,
+        resolveCost,
+        analyzeLof,
+        scanLof: scanLof2
+      };
+    }
+  });
+
   // src/backend/market.js
   var require_market = __commonJS({
     "src/backend/market.js"(exports, module) {
@@ -4043,6 +4412,7 @@ ${conclusion}`,
   var { chatWithAgent } = require_ai();
   var { loadBottomData } = require_bottom();
   var { scanMarket } = require_scanner();
+  var { scanLof } = require_lof();
   var {
     directCandidate,
     normalizeStockInput,
@@ -4074,6 +4444,32 @@ ${conclusion}`,
   }
   function browserFetchText(url, opts = {}) {
     return fetchWithTimeout(url, opts);
+  }
+  function browserLofFetchText(url, opts = {}) {
+    if (url.startsWith("https://hq.sinajs.cn/list=f_")) {
+      try {
+        const codes = url.slice("https://hq.sinajs.cn/list=".length).split(",").map((s) => s.replace(/^f_/, "").trim()).filter((s) => /^\d{6}$/.test(s));
+        return fetchWithTimeout(
+          `${window.__ttsBackendUrl()}/api/lof/nav?codes=${encodeURIComponent(codes.join(","))}`,
+          opts
+        );
+      } catch {
+        return browserFetchText(url, opts);
+      }
+    }
+    if (url.startsWith("https://api.fund.eastmoney.com/f10/lsjz?")) {
+      try {
+        const u = new URL(url);
+        const code = u.searchParams.get("fundCode") || "";
+        return fetchWithTimeout(
+          `${window.__ttsBackendUrl()}/api/lof/status?code=${encodeURIComponent(code)}`,
+          opts
+        );
+      } catch {
+        return browserFetchText(url, opts);
+      }
+    }
+    return browserFetchText(url, opts);
   }
   function browserScanFetchText(url, opts = {}) {
     if (url.startsWith("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData")) {
@@ -4314,6 +4710,20 @@ ${conclusion}`,
     async cbVolatility(stockCode) {
       try {
         return { ok: true, data: await loadCbVolatility(stockCode) };
+      } catch (e) {
+        return { ok: false, error: e && e.message ? e.message : String(e) };
+      }
+    },
+    async lofRun(payload, onProgress) {
+      try {
+        return {
+          ok: true,
+          data: await scanLof({
+            fetchText: browserLofFetchText,
+            cost: payload?.cost || {},
+            onProgress
+          })
+        };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
