@@ -3817,18 +3817,29 @@ ${conclusion}`,
         const text = await fetchText(url, { timeout: 12e3, referer: "https://finance.sina.com.cn/" });
         return parseFundNavText(text);
       }
+      async function fetchNavChunk(codes, fetchText, warnings, depth = 0) {
+        try {
+          return await fetchNavBatch(codes, fetchText);
+        } catch (e) {
+          if (codes.length <= 8 || depth >= 3) {
+            warnings.push(`\u51C0\u503C\u6279\u6B21\u83B7\u53D6\u5931\u8D25\uFF08${codes.length} \u53EA\uFF09\uFF1A${e.message || e}`);
+            return {};
+          }
+          await new Promise((r) => setTimeout(r, 300));
+          const mid = Math.ceil(codes.length / 2);
+          const left = await fetchNavChunk(codes.slice(0, mid), fetchText, warnings, depth + 1);
+          const right = await fetchNavChunk(codes.slice(mid), fetchText, warnings, depth + 1);
+          return { ...left, ...right };
+        }
+      }
       async function fetchAllNavs(codes, fetchText, onProgress, warnings) {
         const out = {};
         const chunkSize = 50;
         let done = 0;
         for (let i = 0; i < codes.length; i += chunkSize) {
           const chunk = codes.slice(i, i + chunkSize);
-          try {
-            const map = await fetchNavBatch(chunk, fetchText);
-            Object.assign(out, map);
-          } catch (e) {
-            warnings.push(`\u51C0\u503C\u6279\u6B21\u83B7\u53D6\u5931\u8D25\uFF08${chunk.length} \u53EA\uFF09\uFF1A${e.message || e}`);
-          }
+          const map = await fetchNavChunk(chunk, fetchText, warnings);
+          Object.assign(out, map);
           done += chunk.length;
           if (onProgress) {
             onProgress({ phase: "nav", done: Math.min(done, codes.length), total: codes.length, message: `\u6B63\u5728\u83B7\u53D6\u57FA\u91D1\u51C0\u503C ${Math.min(done, codes.length)}/${codes.length}\u2026` });
@@ -4522,7 +4533,7 @@ ${conclusion}`,
         const codes = url.slice("https://hq.sinajs.cn/list=".length).split(",").map((s) => s.replace(/^f_/, "").trim()).filter((s) => /^\d{6}$/.test(s));
         return fetchWithTimeout(
           `${window.__ttsBackendUrl()}/api/lof/nav?codes=${encodeURIComponent(codes.join(","))}`,
-          opts
+          { ...opts, timeout: Math.max(Number(opts.timeout) || 0, 25e3) }
         );
       } catch {
         return browserFetchText(url, opts);
